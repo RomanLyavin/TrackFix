@@ -572,12 +572,27 @@ class TrackFixer(
                 input, sourcePrefix, distanceAlignment!!, firstPath
             )
 
+        // A closed reference describes the same physical loop at every phase,
+        // so minimising GPS distance can rotate the result away from the start
+        // line. Follow-reference mode must begin where the reference begins:
+        // keep the scale that maps the whole recording onto one lap and pin
+        // the phase to zero.
+        val effectiveAlignment = if (globalFirst && firstPath.closed) {
+            DistanceAlignment(
+                phase = 0.0,
+                scale = distanceAlignment!!.scale,
+                firstDistance = sourcePrefix.first()
+            )
+        } else {
+            distanceAlignment
+        }
+
         val s = arrayOfNulls<Double>(n)
         val pathOf = IntArray(n) { -1 }
         if (globalFirst) {
             val path = reference.paths[0]
             for (index in 0 until n) {
-                s[index] = distanceAlignment!!.progressAt(sourcePrefix[index])
+                s[index] = effectiveAlignment!!.progressAt(sourcePrefix[index])
                 pathOf[index] = 0
             }
         } else {
@@ -606,8 +621,8 @@ class TrackFixer(
         for (index in 0 until n) {
             var position = s[index]
             var pathIndex = pathOf[index]
-            if (position == null && distanceAlignment != null) {
-                position = distanceAlignment.progressAt(sourcePrefix[index])
+            if (position == null && effectiveAlignment != null) {
+                position = effectiveAlignment.progressAt(sourcePrefix[index])
                 pathIndex = 0
             }
             if (position == null) {

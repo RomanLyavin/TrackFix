@@ -1,5 +1,7 @@
 // Regression for the 28.11.2026 web report:
 // - a FIT workout with a long GPS gap must follow the reference length;
+// - follow-reference must start at the reference start, not at a rotated
+//   point on the closed loop that happens to match the source GPS;
 // - FIT-derived GPX must declare the gpxtpx namespace Android accepts.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { parseTrack, process as processTrack } from '../js/core/fixengine.js';
+import { Geo } from '../js/core/geo.js';
 import { installDomShim } from './dom-shim.mjs';
 
 installDomShim();
@@ -67,8 +70,27 @@ assert.ok(
 );
 assert.ok(follow.stats.distanceAfter > 5000.0, `follow distance ${follow.stats.distanceAfter}`);
 
+// The reference is a closed loop. A phase chosen by GPS proximity rotates the
+// lap: the old output started 675 m from the reference start even though its
+// total distance was correct. Follow-reference must pin the phase to zero.
+const referencePoints = parseTrack(reference, 'reference.gpx', { reference: true }).points;
+const followPoints = parseTrack(
+  new TextEncoder().encode(follow.outputText), 'follow.gpx'
+).points;
+const startGap = Geo.distanceMeters(
+  followPoints[0].lat, followPoints[0].lon,
+  referencePoints[0].lat, referencePoints[0].lon
+);
+const finishGap = Geo.distanceMeters(
+  followPoints[followPoints.length - 1].lat, followPoints[followPoints.length - 1].lon,
+  referencePoints[0].lat, referencePoints[0].lon
+);
+assert.ok(startGap < 0.01, `follow start is ${startGap} m from the reference start`);
+assert.ok(finishGap < 0.01, `follow finish is ${finishGap} m from the reference start`);
+
 console.log(
   `WEB_REGRESSION reference=${referenceLength.toFixed(3)}m ` +
   `follow=${follow.stats.distanceAfter.toFixed(3)}m ` +
-  `normal=${normal.stats.distanceAfter.toFixed(3)}m`
+  `normal=${normal.stats.distanceAfter.toFixed(3)}m ` +
+  `startGap=${startGap.toFixed(3)}m`
 );

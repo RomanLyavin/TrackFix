@@ -48,6 +48,21 @@ class Bug20261128RegressionTest {
                 result.stats.distanceAfter <= result.referenceLengthMeters * 1.2
         )
         assertTrue("distance ${result.stats.distanceAfter}", result.stats.distanceAfter > 5000.0)
+
+        // The reference is a closed loop. Choosing the phase by GPS proximity
+        // rotates the lap: the old output started 675 m from the reference
+        // start even though its total distance was correct.
+        val referencePoints = GpxCodec.parse(resource("bug_20261128_reference.gpx")).points
+        val firstGap = Geo.distanceMeters(
+            output.points.first().lat!!, output.points.first().lon!!,
+            referencePoints.first().lat!!, referencePoints.first().lon!!
+        )
+        val finishGap = Geo.distanceMeters(
+            output.points.last().lat!!, output.points.last().lon!!,
+            referencePoints.first().lat!!, referencePoints.first().lon!!
+        )
+        assertTrue("start $firstGap m from the reference start", firstGap < 0.01)
+        assertTrue("finish $finishGap m from the reference start", finishGap < 0.01)
     }
 
     @Test
