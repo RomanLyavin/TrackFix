@@ -146,7 +146,17 @@ npx wrangler deploy
 https://trackfix-bug-report.<ваш-поддомен>.workers.dev
 ```
 
-Скопируйте его.
+Скопируйте **именно этот адрес**.
+
+Внимание: это **не** адрес из строки браузера вида:
+
+```text
+https://dash.cloudflare.com/.../workers/subdomain
+```
+
+Такая ссылка ведёт в панель управления Cloudflare, а не к API. Если записать её в конфиг, браузер покажет `Failed to fetch`.
+
+Если `npx wrangler deploy` не выводит адрес, перезапустите команду — рабочий адрес всегда печатается после успешного деплоя. Worker по имени из `wrangler.toml` называется `trackfix-bug-report`.
 
 ## 6. Заменить заглушку адреса в двух файлах
 
@@ -156,6 +166,9 @@ https://trackfix-bug-report.<ваш-поддомен>.workers.dev
 Set-Location -LiteralPath "E:\Ai\OpenCode\TrackFix"
 $root = "E:\Ai\OpenCode\TrackFix"
 $url = "https://trackfix-bug-report.<ваш-поддомен>.workers.dev"
+if ($url -match 'dash\.cloudflare\.com' -or $url -notmatch '^https://') {
+  throw 'Нужен публичный HTTPS-адрес Worker вида https://trackfix-bug-report.<поддомен>.workers.dev, а не ссылка на панель Cloudflare'
+}
 $encoding = New-Object System.Text.UTF8Encoding($false)
 $configPath = Join-Path $root "docs\js\bug-report-config.js"
 $stringsPath = Join-Path $root "app\src\main\res\values\strings.xml"
@@ -172,6 +185,19 @@ Select-String -LiteralPath $configPath,$stringsPath -Pattern $url
 В выводе `Select-String` должны появиться обе строки с вашим адресом.
 
 Если снова появится путь `C:\WINDOWS\system32\docs\...`, значит вы запускаете только отдельную строку без первых двух команд `Set-Location` и `$root`, либо используете относительный путь. Используйте блок целиком.
+
+### Если уже закоммитили не тот адрес
+
+Сейчас в репозитории записана ссылка на панель Cloudflare. Повторите шаг 6 с правильным адресом из `npx wrangler deploy`, затем сделайте новый коммит:
+
+```powershell
+Set-Location -LiteralPath "E:\Ai\OpenCode\TrackFix"
+git add docs\js\bug-report-config.js app\src\main\res\values\strings.xml BUG_REPORT_SETUP_RU.md
+git commit -m "Fix bug report Worker endpoint"
+git push origin main
+```
+
+После пуша обновите страницу сайта жёстко: `Ctrl+F5`.
 
 ## 7. Закоммитить адрес
 

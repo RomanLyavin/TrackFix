@@ -232,6 +232,6 @@
     <string name="bug_report_too_large">Файлы больше 20 МБ</string>
     <string name="bug_report_wrong_extension">Нужны файлы gpx или fit</string>
     <string name="bug_report_invalid_email">Проверьте почту</string>
-    <string name="bug_report_endpoint">https://dash.cloudflare.com/a36ead84794cfbd9596cbaa4beb3d962/workers/subdomain</string>
+    <string name="bug_report_endpoint">https://trackfix-bug-report.trackfix-bug-report.workers.dev</string>
     <!-- BUG_REPORT_STRINGS_END -->
 </resources>
