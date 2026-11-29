@@ -301,6 +301,14 @@ a:hover { text-decoration: underline; }
   font-size: 13px;
   font-weight: 650;
 }
+.preview-meta {
+  display: block;
+  margin-top: 8px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.preview-meta[hidden] { display: none; }
 .preview-panel canvas { height: 180px; }
 
 .settings-row {

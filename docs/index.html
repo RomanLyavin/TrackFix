@@ -87,6 +87,7 @@
             <span class="file-name" id="original-name">Файл не выбран</span>
         <div class="track-preview" data-preview-box="original" hidden>
           <canvas data-preview="original" aria-hidden="true"></canvas>
+          <span class="preview-meta" hidden></span>
         </div>
             <small>GPX или FIT с координатами и датчиками</small>
           </label>
@@ -97,6 +98,7 @@
             <span class="file-name" id="reference-name">Файл не выбран</span>
         <div class="track-preview" data-preview-box="reference" hidden>
           <canvas data-preview="reference" aria-hidden="true"></canvas>
+          <span class="preview-meta" hidden></span>
         </div>
             <small>Корректный GPX или FIT той же трассы</small>
           </label>
@@ -126,10 +128,12 @@
           <div class="preview-panel">
             <span class="preview-caption">Исходный трек</span>
             <canvas data-preview="fix-preview-before" aria-hidden="true"></canvas>
+            <span class="preview-meta" hidden></span>
           </div>
           <div class="preview-panel">
-            <span class="preview-caption">Готово</span>
+            <span class="preview-caption">Исправленный трек</span>
             <canvas data-preview="fix-preview-after" aria-hidden="true"></canvas>
+            <span class="preview-meta" hidden></span>
           </div>
         </div>
       </section>
@@ -158,15 +162,10 @@
           <button type="button" class="btn btn-outline" id="merge-download" disabled>Сохранить GPX</button>
         </div>
         <div class="result" id="merge-result" hidden></div>
-        <div class="preview-pair" id="merge-preview" hidden>
-          <div class="preview-panel">
-            <span class="preview-caption">Исходный трек</span>
-            <canvas data-preview="merge-preview-before" aria-hidden="true"></canvas>
-          </div>
-          <div class="preview-panel">
-            <span class="preview-caption">Готово</span>
-            <canvas data-preview="merge-preview-after" aria-hidden="true"></canvas>
-          </div>
+        <div class="track-preview" id="merge-preview" hidden>
+          <span class="preview-caption">Общий трек</span>
+          <canvas data-preview="merge-preview" aria-hidden="true"></canvas>
+          <span class="preview-meta" hidden></span>
         </div>
       </section>
 
@@ -188,6 +187,7 @@
             <span class="file-name" id="photo-track-name">Файл не выбран</span>
         <div class="track-preview" data-preview-box="photo-track" hidden>
           <canvas data-preview="photo-track" aria-hidden="true"></canvas>
+          <span class="preview-meta" hidden></span>
         </div>
             <small>GPX или FIT с показателями</small>
           </label>

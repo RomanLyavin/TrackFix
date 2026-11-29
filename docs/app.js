@@ -1,4 +1,5 @@
 import { WEB_VERSION } from './version.js';
+import { formatDistance, previewInfoText } from './js/preview-meta.js';
 import { compareTracks, renderTrackPreview } from './js/preview.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -98,12 +99,14 @@ function setPreview(canvas, layers, options = {}) {
   if (box) box.hidden = false;
   if (pair) pair.hidden = false;
   previews.set(canvas, () => ({ layers, options }));
+  if (options.points) setPreviewMeta(canvas, options.points);
   drawPreview(canvas);
 }
 
 function clearPreview(canvas) {
   if (!canvas) return;
   previews.delete(canvas);
+  setPreviewMeta(canvas, []);
   const box = canvas.closest('.track-preview');
   if (box) box.hidden = true;
   const ctx = canvas.getContext('2d');
@@ -127,10 +130,22 @@ function showPreviewPair(id, before, after) {
   const canvases = $$('canvas', pair);
   setPreview(canvases[0], [
     { points: before, highlight: comparison.beforeChanged, colorVar: '--preview-before', dashed: true, markers: false }
-  ]);
+  ], { points: before });
   setPreview(canvases[1], [
     { points: after, highlight: comparison.afterChanged, colorVar: '--preview-after', markers: true }
-  ]);
+  ], { points: after });
+}
+
+function showSinglePreview(id, points) {
+  const box = $(`#${id}`);
+  const canvas = box && $('canvas', box);
+  if (!canvas || !points || !points.length) {
+    hidePreviewPair(id);
+    return;
+  }
+  setPreview(canvas, [
+    { points, colorVar: '--preview-after', markers: true }
+  ], { points });
 }
 
 async function previewPointsFromFile(file, reference = false) {
@@ -173,7 +188,7 @@ async function setFilePreview(canvas, file, reference = false) {
       clearPreview(canvas);
       return;
     }
-    setPreview(canvas, [{ points, colorVar: '--preview-after', markers: true }]);
+    setPreview(canvas, [{ points, colorVar: '--preview-after', markers: true }], { points });
   } catch (error) {
     if (previewTokens.get(canvas) === token) clearPreview(canvas);
   }
@@ -242,20 +257,12 @@ function readBytes(file) {
   return file.arrayBuffer().then((buffer) => new Uint8Array(buffer));
 }
 
-function formatDistance(meters) {
-  const value = Number(meters);
-  if (!Number.isFinite(value)) return '—';
-  return value < 1000 ? `${value.toFixed(0)} м` : `${(value / 1000).toFixed(2)} км`;
-}
-
-function formatDuration(seconds) {
-  const total = Math.max(0, Math.round(Number(seconds) || 0));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const rest = total % 60;
-  return hours > 0
-    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
-    : `${minutes}:${String(rest).padStart(2, '0')}`;
+function setPreviewMeta(canvas, points) {
+  const root = canvas && canvas.closest('.track-preview, .preview-panel');
+  const meta = root && root.querySelector('.preview-meta');
+  if (!meta) return;
+  meta.textContent = previewInfoText(points);
+  meta.hidden = !meta.textContent;
 }
 
 function formatTime(ms) {
@@ -445,7 +452,10 @@ function renderMergeList() {
     previewBox.hidden = true;
     const canvas = document.createElement('canvas');
     canvas.setAttribute('aria-hidden', 'true');
-    previewBox.append(canvas);
+    const meta = document.createElement('span');
+    meta.className = 'preview-meta';
+    meta.hidden = true;
+    previewBox.append(canvas, meta);
     item.append(label, remove, previewBox);
     list.append(item);
     void setFilePreview(canvas, file, false);
@@ -669,14 +679,9 @@ function bindMerge() {
       }
 
       showCards(resultNode, cards, { warnings });
-      void Promise.all([
-        Promise.all(state.files.merge.map((file) => previewPointsFromFile(file, false))),
-        previewPointsFromText(state.merge.output, state.merge.name)
-      ]).then(([inputTracks, after]) => showPreviewPair(
-        'merge-preview',
-        inputTracks.reduce((all, points) => all.concat(points), []),
-        after
-      )).catch(() => hidePreviewPair('merge-preview'));
+      void previewPointsFromText(state.merge.output, state.merge.name)
+        .then((after) => showSinglePreview('merge-preview', after))
+        .catch(() => hidePreviewPair('merge-preview'));
       toast('Треки объединены');
     } catch (error) {
       showError(resultNode, error);
