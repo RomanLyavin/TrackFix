@@ -555,20 +555,22 @@ class TrackFixer(
         // Where the point belongs along the reference. The reference can pass
         // the same place many times (repeated laps, a self-crossing), so the
         // plain nearest projection is ambiguous and jumps by whole laps.
-        // When the recording covers roughly the same length as the reference,
-        // the global distance alignment is used: it is continuous by
-        // construction, and the physically close copy of the reference that
-        // lies nearest to that prediction is selected. Otherwise the per-point
-        // candidate alignment is used and gaps are chained along the source
-        // distance, which keeps several laps of a short loop intact.
+        // GPS loss can make the recorded distance much shorter than the real
+        // route, so the source distance must not be used as a lower bound. What
+        // matters is the distance after the fix: it has to stay close to the
+        // reference. The upper source bound still protects short repeated loops
+        // from being compressed into a single pass of the reference.
         val singlePath = reference.paths.size == 1
+        val firstPath = if (singlePath) reference.paths[0] else null
         val totalSource = sourcePrefix.last() - sourcePrefix.first()
-        val ratio = if (singlePath && reference.paths[0].totalLength > 1.0) {
-            totalSource / reference.paths[0].totalLength
-        } else {
-            0.0
-        }
-        val globalFirst = distanceAlignment != null && singlePath && ratio in 0.8..1.2
+        val sourceIsTooLong = firstPath != null &&
+            firstPath.totalLength > 1.0 &&
+            totalSource > firstPath.totalLength * 1.2
+        val globalFirst = distanceAlignment != null && firstPath != null &&
+            !sourceIsTooLong &&
+            distanceAlignmentMatchesReference(
+                input, sourcePrefix, distanceAlignment!!, firstPath
+            )
 
         val s = arrayOfNulls<Double>(n)
         val pathOf = IntArray(n) { -1 }
@@ -847,6 +849,33 @@ class TrackFixer(
             )
         }
         return cost
+    }
+
+    /**
+     * Checks the distance produced by a global alignment against the reference,
+     * not against the GPS-impaired source recording.
+     */
+    private fun distanceAlignmentMatchesReference(
+        input: List<TrackPoint>,
+        sourcePrefix: DoubleArray,
+        alignment: DistanceAlignment,
+        path: RefPath
+    ): Boolean {
+        var previous: RefVertex? = null
+        var distance = 0.0
+        var count = 0
+        for (index in input.indices) {
+            // Global alignment replaces every point, including the ones whose
+            // GPS fix was lost, so all intervals must be included in the preview.
+            val vertex = path.pointAt(alignment.progressAt(sourcePrefix[index]), wrap = path.closed)
+            previous?.let {
+                distance += Geo.distanceMeters(it.lat, it.lon, vertex.lat, vertex.lon)
+            }
+            previous = vertex
+            count++
+        }
+        if (count < 2 || !distance.isFinite()) return false
+        return distance >= path.totalLength * 0.8 && distance <= path.totalLength * 1.2
     }
 
     /**

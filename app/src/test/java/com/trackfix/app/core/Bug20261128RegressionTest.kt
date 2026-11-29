@@ -1,0 +1,64 @@
+package com.trackfix.app.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The 28.11.2026 recording lost GPS for a long interval, so its sensor distance
+ * is 3.6 km while the reference route is 5.3 km. Follow-reference mode must
+ * align the finished track to the reference, not to the impaired source.
+ */
+class Bug20261128RegressionTest {
+
+    private fun resource(name: String): ByteArray {
+        val stream = javaClass.classLoader!!.getResourceAsStream(name)
+            ?: throw AssertionError("Test fixture $name is not available")
+        return stream.use { it.readBytes() }
+    }
+
+    private fun repair(followReference: Boolean): ProcessResult = FixEngine.process(
+        originalBytes = resource("bug_20261128_source.fit"),
+        originalName = "bug_20261128_source.fit",
+        referenceBytes = resource("bug_20261128_reference.gpx"),
+        settings = FixSettings(
+            30.0,
+            fillMissingElevation = false,
+            followReference = followReference
+        )
+    )
+
+    @Test
+    fun followReferenceMatchesTheReferenceDistanceAndKeepsTheWorkoutValid() {
+        val sourceTimes = FitCodec.parse(resource("bug_20261128_source.fit"))
+            .records.mapNotNull { it.timestamp }
+        val result = repair(followReference = true)
+        val output = GpxCodec.parse(result.outputBytes)
+
+        assertEquals(1269, result.stats.totalPoints)
+        assertEquals(1269, output.points.size)
+        assertEquals(sourceTimes, output.points.mapNotNull { it.time })
+        assertEquals(0, result.stats.unresolvedPoints)
+        assertEquals(5328.274132276553, result.referenceLengthMeters, 0.01)
+
+        assertTrue(
+            "distance ${result.stats.distanceAfter} must stay close to " +
+                "reference ${result.referenceLengthMeters}",
+            result.stats.distanceAfter >= result.referenceLengthMeters * 0.8 &&
+                result.stats.distanceAfter <= result.referenceLengthMeters * 1.2
+        )
+        assertTrue("distance ${result.stats.distanceAfter}", result.stats.distanceAfter > 5000.0)
+    }
+
+    @Test
+    fun normalRepairAlsoWritesParseableGpx() {
+        val sourceTimes = FitCodec.parse(resource("bug_20261128_source.fit"))
+            .records.mapNotNull { it.timestamp }
+        val result = repair(followReference = false)
+        val output = GpxCodec.parse(result.outputBytes)
+
+        assertEquals(1269, result.stats.totalPoints)
+        assertEquals(1269, output.points.size)
+        assertEquals(sourceTimes, output.points.mapNotNull { it.time })
+    }
+}

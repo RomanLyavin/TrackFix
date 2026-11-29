@@ -8,6 +8,7 @@
  */
 
 const GPX_NAMESPACE_URI = 'http://www.topografix.com/GPX/1/1';
+const GPXTPX_NAMESPACE_URI = 'http://www.garmin.com/xmlschemas/TrackPointExtension/v2';
 const FIT_EPOCH_MS = 631065600000; // 1989-12-31T00:00:00Z
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
 const MAX_INT32 = 0x7fffffff;
@@ -757,6 +758,11 @@ export function fitToGpx(file, { sourceName = '', reference = false } = {}) {
     points,
     namespaceUri: GPX_NAMESPACE_URI,
     type: sport || null,
-    name: name || null
+    name: name || null,
+    _rootAttrs: [
+      { name: 'version', value: '1.1' },
+      { name: 'creator', value: 'TrackFix' },
+      { name: 'xmlns:gpxtpx', value: GPXTPX_NAMESPACE_URI }
+    ]
   };
 }

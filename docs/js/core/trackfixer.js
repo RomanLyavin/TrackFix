@@ -24,6 +24,12 @@ const DISTANCE_ALIGNMENT_PHASE_STEPS = 200;
 // A long, smooth run away from the reference is a real detour, not a glitch.
 // Only short shifted runs may be flattened onto the reference in normal mode.
 const MAX_REPAIRED_FAR_RUN_POINTS = 60;
+// A watch can keep accumulating sensor distance while the recording is paused.
+// The interval after such a pause has both ends at the same GPS position, so
+// its distance field must not be mapped as movement along the reference.
+const PAUSE_MIN_SECONDS = 30.0;
+const PAUSE_MAX_COORDINATE_METERS = 30.0;
+const PAUSE_MIN_SENSOR_DISTANCE_METERS = 100.0;
 
 const DEFAULT_SETTINGS = Object.freeze({
   maxDeviationMeters: 30.0,
@@ -195,6 +201,31 @@ const SourceDistance = {
     return finite(speed) && speed >= 0.0 ? speed : null;
   },
 
+  pausedWithSensorDistance(points, index, delta) {
+    if (delta < PAUSE_MIN_SENSOR_DISTANCE_METERS) return false;
+    let before = null;
+    for (let candidate = index - 1; candidate >= 0 && index - candidate <= 20; candidate--) {
+      const point = points[candidate];
+      if (validCoordinate(point?.lat, point?.lon)) {
+        before = point;
+        break;
+      }
+    }
+    let after = null;
+    for (let candidate = index; candidate < points.length && candidate - index <= 20; candidate++) {
+      const point = points[candidate];
+      if (validCoordinate(point?.lat, point?.lon)) {
+        after = point;
+        break;
+      }
+    }
+    if (!before || !after) return false;
+    const elapsed = secondsBetween(before.timeMs, after.timeMs);
+    if (elapsed === null || elapsed < PAUSE_MIN_SECONDS) return false;
+    return Geo.distanceMeters(before.lat, before.lon, after.lat, after.lon)
+      <= PAUSE_MAX_COORDINATE_METERS;
+  },
+
   medianSpeed(points) {
     const speeds = [];
     for (const point of points) {
@@ -229,6 +260,11 @@ const SourceDistance = {
       const endDistance = pointDistance(points[index]);
       if (startDistance !== null && endDistance !== null) {
         const delta = endDistance - startDistance;
+        if (this.pausedWithSensorDistance(points, index, delta)) {
+          raw[index] = 0.0;
+          hasRaw[index] = true;
+          continue;
+        }
         if (delta >= 0.0 &&
             delta <= this.MAX_INTERVAL_METERS &&
             delta <= intervalSeconds * this.MAX_PLAUSIBLE_SPEED) {
@@ -867,11 +903,21 @@ class TrackFixer {
     let unresolved = 0;
 
     const singlePath = this.reference.paths.length === 1;
+    const firstPath = singlePath ? this.reference.paths[0] : null;
+    // GPS loss can make the recorded distance much shorter than the real
+    // route, so the source distance must not be used as a lower bound. What
+    // matters is the distance after the fix: it has to stay close to the
+    // reference. The upper source bound still protects short repeated loops
+    // from being compressed into a single pass of the reference.
     const totalSource = sourcePrefix[n - 1] - sourcePrefix[0];
-    const ratio = singlePath && this.reference.paths[0].totalLength > 1.0
-      ? totalSource / this.reference.paths[0].totalLength
-      : 0.0;
-    const globalFirst = distanceAlignment !== null && singlePath && ratio >= 0.8 && ratio <= 1.2;
+    const sourceIsTooLong = firstPath !== null &&
+      firstPath.totalLength > 1.0 &&
+      totalSource > firstPath.totalLength * 1.2;
+    const globalFirst = distanceAlignment !== null && firstPath !== null &&
+      !sourceIsTooLong &&
+      this.distanceAlignmentMatchesReference(
+        input, sourcePrefix, distanceAlignment, firstPath
+      );
 
     const s = new Array(n).fill(null);
     const pathOf = new Array(n).fill(-1);
@@ -1104,6 +1150,29 @@ class TrackFixer {
       );
     }
     return cost;
+  }
+
+  /**
+   * Checks the distance produced by a global alignment against the reference,
+   * not against the GPS-impaired source recording.
+   */
+  distanceAlignmentMatchesReference(input, sourcePrefix, alignment, path) {
+    let previous = null;
+    let distance = 0.0;
+    let count = 0;
+    for (let index = 0; index < input.length; index++) {
+      // Global alignment replaces every point, including the ones whose GPS
+      // fix was lost, so all intervals must be included in the preview.
+      const vertex = path.pointAt(alignment.progressAt(sourcePrefix[index]), path.closed);
+      if (!validCoordinate(vertex.lat, vertex.lon)) continue;
+      if (previous !== null) {
+        distance += Geo.distanceMeters(previous.lat, previous.lon, vertex.lat, vertex.lon);
+      }
+      previous = vertex;
+      count++;
+    }
+    if (count < 2 || !finite(distance)) return false;
+    return distance >= path.totalLength * 0.8 && distance <= path.totalLength * 1.2;
   }
 
   /**

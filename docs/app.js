@@ -143,7 +143,7 @@ async function previewPointsFromFile(file, reference = false) {
 function previewNamespaces(text) {
   if (/xmlns:gpxtpx\s*=/i.test(text)) return text;
   return text.replace(/<gpx\b/i,
-    '<gpx xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"');
+    '<gpx xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v2"');
 }
 
 async function previewPointsFromText(text, name) {

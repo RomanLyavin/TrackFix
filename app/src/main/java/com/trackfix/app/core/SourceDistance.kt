@@ -31,6 +31,44 @@ object SourceDistance {
      */
     private const val MAX_PLAUSIBLE_SPEED = 35.0
 
+    // A watch can keep accumulating sensor distance while a recording is
+    // paused. The interval after such a pause has both ends at the same GPS
+    // position, so its distance field must not be mapped as movement.
+    private const val PAUSE_MIN_SECONDS = 30.0
+    private const val PAUSE_MAX_COORDINATE_METERS = 30.0
+    private const val PAUSE_MIN_SENSOR_DISTANCE_METERS = 100.0
+
+    private fun pausedWithSensorDistance(
+        points: List<TrackPoint>,
+        index: Int,
+        delta: Double
+    ): Boolean {
+        if (delta < PAUSE_MIN_SENSOR_DISTANCE_METERS) return false
+        var before: TrackPoint? = null
+        for (candidate in index - 1 downTo maxOf(0, index - 20)) {
+            val point = points[candidate]
+            if (Geo.isValidCoordinate(point.lat, point.lon)) {
+                before = point
+                break
+            }
+        }
+        var after: TrackPoint? = null
+        for (candidate in index until minOf(points.size, index + 21)) {
+            val point = points[candidate]
+            if (Geo.isValidCoordinate(point.lat, point.lon)) {
+                after = point
+                break
+            }
+        }
+        val first = before ?: return false
+        val second = after ?: return false
+        val elapsed = secondsBetween(first.time, second.time) ?: return false
+        if (elapsed < PAUSE_MIN_SECONDS) return false
+        return Geo.distanceMeters(
+            first.lat!!, first.lon!!, second.lat!!, second.lon!!
+        ) <= PAUSE_MAX_COORDINATE_METERS
+    }
+
     fun medianSpeed(points: List<TrackPoint>): Double? {
         val speeds = points.mapNotNull { validSpeed(it.speedMetersPerSecond) }.sorted()
         if (speeds.isEmpty()) return null
@@ -66,6 +104,11 @@ object SourceDistance {
             val endDistance = points[index].cumulativeDistanceMeters
             if (startDistance != null && endDistance != null) {
                 val delta = endDistance - startDistance
+                if (pausedWithSensorDistance(points, index, delta)) {
+                    raw[index] = 0.0
+                    hasRaw[index] = true
+                    continue
+                }
                 if (delta >= 0.0 &&
                     delta <= MAX_INTERVAL_METERS &&
                     delta <= intervalSeconds * MAX_PLAUSIBLE_SPEED
