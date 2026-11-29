@@ -1,0 +1,6 @@
+# Copy this file to .dev.vars and fill in your own values.
+# Never commit the filled file.
+
+GITHUB_APP_ID=123456
+GITHUB_INSTALLATION_ID=12345678
+GITHUB_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"

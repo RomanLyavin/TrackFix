@@ -1,4 +1,5 @@
 import { WEB_VERSION } from './version.js';
+import { bindBugReport } from './js/bug-report.js';
 import { formatDistance, previewInfoText } from './js/preview-meta.js';
 import { compareTracks, renderTrackPreview } from './js/preview.js';
 
@@ -804,6 +805,7 @@ fillVersion();
 bindTheme();
 bindTabs();
 bindDialogs();
+bindBugReport();
 bindFileInputs();
 bindFix();
 bindMerge();

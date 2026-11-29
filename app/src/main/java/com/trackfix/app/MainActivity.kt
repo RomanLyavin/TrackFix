@@ -14,6 +14,7 @@ import android.text.format.Formatter
 import android.text.style.ImageSpan
 import android.util.Log
 import android.view.View
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -46,6 +47,10 @@ import com.trackfix.app.core.ReferenceInfo
 import com.trackfix.app.core.TrackInfo
 import com.trackfix.app.core.TrackPreview
 import com.trackfix.app.core.TrackPreviewBuilder
+import com.trackfix.app.bugreport.BugReportClient
+import com.trackfix.app.bugreport.BugReportFile
+import com.trackfix.app.bugreport.BugReportMeta
+import com.trackfix.app.bugreport.BugReportValidationError
 import com.trackfix.app.update.ApkVerifier
 import com.trackfix.app.update.GitHubRelease
 import com.trackfix.app.update.GitHubUpdate
@@ -96,6 +101,13 @@ class MainActivity : AppCompatActivity() {
     private var referenceLoadToken = 0
     private var mergeLoadToken = 0
     private val updateExecutor = Executors.newSingleThreadExecutor()
+
+    private val openBugReportFiles =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (!uris.isNullOrEmpty()) addBugReportUris(uris)
+        }
+    private val bugReportFiles = mutableListOf<BugReportFile>()
+    private var bugReportFilesView: TextView? = null
     private var updateDialog: AlertDialog? = null
     private var updateBusy = false
     private var pendingUpdateApk: File? = null
@@ -1011,11 +1023,126 @@ class MainActivity : AppCompatActivity() {
         view.findViewById<View>(R.id.rowAboutCheckUpdates).setOnClickListener {
             showUpdatesMenu()
         }
+        view.findViewById<View>(R.id.btnAboutBugReport).setOnClickListener {
+            showBugReport()
+        }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.about_title)
             .setView(view)
             .setPositiveButton(R.string.close, null)
             .show()
+    }
+
+    private fun showBugReport() {
+        val view = layoutInflater.inflate(R.layout.dialog_bug_report, null)
+        val filesView = view.findViewById<TextView>(R.id.tvBugReportFiles)
+        bugReportFilesView = filesView
+        renderBugReportFiles()
+
+        val comment = view.findViewById<EditText>(R.id.etBugReportComment)
+        val email = view.findViewById<EditText>(R.id.etBugReportEmail)
+        val status = view.findViewById<TextView>(R.id.tvBugReportStatus)
+        val send = view.findViewById<View>(R.id.btnBugReportSend)
+        val openIssue = view.findViewById<View>(R.id.btnBugReportOpenIssue)
+
+        view.findViewById<View>(R.id.btnBugReportChoose).setOnClickListener {
+            try {
+                openBugReportFiles.launch(arrayOf("*/*"))
+            } catch (e: ActivityNotFoundException) {
+                Toast.makeText(this, R.string.error_read, Toast.LENGTH_LONG).show()
+            }
+        }
+        openIssue.setOnClickListener {
+            val url = openIssue.tag as? String ?: return@setOnClickListener
+            openExternalLink(url, "GitHub issue")
+        }
+        send.setOnClickListener {
+            val files = bugReportFiles.toList()
+            val commentText = comment.text.toString()
+            val emailText = email.text.toString()
+            val validationError = BugReportClient.validate(files, commentText, emailText)
+            if (validationError != null) {
+                status.setText(validationErrorMessage(validationError))
+                return@setOnClickListener
+            }
+
+            val meta = BugReportMeta(
+                client = "android",
+                version = currentVersionName(),
+                mode = mode.name,
+                settings = mapOf(
+                    "deviation" to sliderDeviation.value,
+                    "fillElevation" to cbFillElevation.isChecked,
+                    "followReference" to cbFollowReference.isChecked
+                )
+            )
+            status.setText(R.string.bug_report_sending)
+            send.isEnabled = false
+            openIssue.visibility = View.GONE
+            executor.execute {
+                try {
+                    val result = BugReportClient.submit(
+                        getString(R.string.bug_report_endpoint),
+                        files,
+                        commentText,
+                        emailText,
+                        meta
+                    )
+                    runOnUiThread {
+                        status.setText(R.string.bug_report_success)
+                        openIssue.tag = result.issueUrl
+                        openIssue.visibility = View.VISIBLE
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Cannot submit bug report", e)
+                    runOnUiThread { status.setText(R.string.bug_report_error) }
+                } finally {
+                    runOnUiThread { send.isEnabled = true }
+                }
+            }
+        }
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.bug_report_title)
+            .setView(view)
+            .setNegativeButton(R.string.close, null)
+            .show()
+        dialog.setOnDismissListener {
+            bugReportFilesView = null
+        }
+    }
+
+    private fun addBugReportUris(uris: List<Uri>) {
+        uris.forEach { uri ->
+            runCatching {
+                rememberReadPermission(uri)
+                val file = BugReportFile(displayName(uri), readBytes(uri))
+                bugReportFiles.add(file)
+                if (bugReportFiles.sumOf { it.bytes.size } > BugReportClient.MAX_TOTAL_BYTES) {
+                    bugReportFiles.remove(file)
+                    Toast.makeText(this, R.string.bug_report_too_large, Toast.LENGTH_LONG).show()
+                }
+            }.onFailure { e ->
+                Log.e(TAG, "Cannot read bug-report attachment", e)
+                Toast.makeText(this, R.string.error_read, Toast.LENGTH_LONG).show()
+            }
+        }
+        renderBugReportFiles()
+    }
+
+    private fun renderBugReportFiles() {
+        val view = bugReportFilesView ?: return
+        val header = getString(R.string.bug_report_selected) + " " + bugReportFiles.size
+        val names = bugReportFiles.joinToString("\n") { it.name }
+        view.text = if (names.isEmpty()) header else "$header\n$names"
+    }
+
+    private fun validationErrorMessage(error: BugReportValidationError): Int = when (error) {
+        BugReportValidationError.NO_FILES -> R.string.bug_report_need_files
+        BugReportValidationError.BAD_EXTENSION -> R.string.bug_report_wrong_extension
+        BugReportValidationError.TOO_LARGE -> R.string.bug_report_too_large
+        BugReportValidationError.NO_COMMENT -> R.string.bug_report_need_comment
+        BugReportValidationError.BAD_EMAIL -> R.string.bug_report_invalid_email
     }
 
     /**

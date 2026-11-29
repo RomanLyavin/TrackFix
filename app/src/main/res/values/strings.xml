@@ -213,4 +213,25 @@
     <string name="warning_reference_segments">В эталонном файле несколько несвязанных сегментов. Корректность стыков проверена приблизительно.</string>
     <string name="warning_no_gps_reconstructed">В исходном файле не было GPS-координат. Маршрут восстановлен по эталону: дистанция распределена по времени движения без пауз. Проверьте результат.</string>
     <string name="error_no_moving_intervals">В треке нет времени движения: все точки отмечены как пауза. Проверьте темп и каденс в исходном файле.</string>
+    <!-- BUG_REPORT_STRINGS_START -->
+    <string name="bug_report_button">поделиться багом</string>
+    <string name="bug_report_title">поделиться багом</string>
+    <string name="bug_report_hint">укажите примеры файлов с ошибкой, добавьте подробности - какой режим использовали, какие галочки</string>
+    <string name="bug_report_send">отправить</string>
+    <string name="bug_report_files">Файлы</string>
+    <string name="bug_report_choose">Выбрать</string>
+    <string name="bug_report_comment">Комментарий</string>
+    <string name="bug_report_email">Почта для ответа</string>
+    <string name="bug_report_selected">Выбрано</string>
+    <string name="bug_report_sending">Отправка...</string>
+    <string name="bug_report_success">Отчёт отправлен</string>
+    <string name="bug_report_error">Не удалось отправить</string>
+    <string name="bug_report_open_issue">Открыть ошибку</string>
+    <string name="bug_report_need_files">Добавьте файлы</string>
+    <string name="bug_report_need_comment">Добавьте комментарий</string>
+    <string name="bug_report_too_large">Файлы больше 20 МБ</string>
+    <string name="bug_report_wrong_extension">Нужны файлы gpx или fit</string>
+    <string name="bug_report_invalid_email">Проверьте почту</string>
+    <string name="bug_report_endpoint">https://replace-me.workers.dev</string>
+    <!-- BUG_REPORT_STRINGS_END -->
 </resources>

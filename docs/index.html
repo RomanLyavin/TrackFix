@@ -301,9 +301,32 @@
           <small>Проверить обновление или открыть страницу на GitHub</small>
         </a>
       </div>
+      <button type="button" class="btn btn-outline" data-open="bug-report" data-bug-report-text="button"></button>
       <p>При разработке использована ИИ-модель OpenCode.</p>
       <p><a href="mailto:lyrv@t-inform.ru">Почта: lyrv@t-inform.ru</a></p>
       <p class="hint">Все вычисления выполняются на устройстве. Интернет нужен только для перехода по ссылкам поддержки, телеграм-чата и канала обновлений.</p>
+    </div>
+  </dialog>
+
+  <!-- BUG REPORT -->
+  <dialog class="modal" id="bug-report-dialog">
+    <form method="dialog" class="modal-head">
+      <h2 data-bug-report-text="button"></h2>
+      <button class="icon-button" value="close" aria-label="Закрыть">×</button>
+    </form>
+    <div class="modal-body">
+      <p class="hint" data-bug-report-text="hint"></p>
+      <label class="field-label" data-bug-report-text="files"></label>
+      <input type="file" id="bug-report-files" multiple accept=".gpx,.fit">
+      <p class="hint" data-bug-report-text="attachmentHint"></p>
+      <ul class="bug-report-files" id="bug-report-file-list"></ul>
+      <label class="field-label" data-bug-report-text="comment"></label>
+      <textarea id="bug-report-comment" rows="5" required></textarea>
+      <label class="field-label" data-bug-report-text="email"></label>
+      <input type="email" id="bug-report-email" required>
+      <p class="bug-report-status" id="bug-report-status" role="status" aria-live="polite"></p>
+      <a id="bug-report-issue-link" target="_blank" rel="noopener" hidden></a>
+      <button type="button" class="btn btn-primary" id="bug-report-send" data-bug-report-text="send"></button>
     </div>
   </dialog>
 
