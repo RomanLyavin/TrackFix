@@ -19,8 +19,8 @@ android {
         applicationId = "com.trackfix.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.7.9"
+        versionCode = 20
+        versionName = "1.8.0"
         resourceConfigurations += listOf("ru")
     }
 

@@ -146,3 +146,19 @@ export function renderPhotoCard({ image, stats, metrics, typeIcon, logo }): HTML
 ```
 
 Uses canvas. Must mirror `app/src/main/java/com/trackfix/app/PhotoCardRenderer.kt`.
+
+## `preview.js`
+
+```js
+export function isValidPreviewPoint(point): boolean;
+export function projectTrack(points, options = {}): { paths, frame, validCount };
+export function renderTrackPreview(ctx, layers, options = {}): boolean;
+export function compareTracks(before, after): { beforeChanged: boolean[], afterChanged: boolean[] };
+```
+
+Point-only geometry: no map, tiles or network. Segment breaks become separate
+paths, invalid coordinates are skipped, and long tracks are sampled while
+keeping highlighted points. `highlight` can be a `Set`, an array indexed by
+point position, or a predicate. `layers` are
+`{ points, highlight, color, colorVar, dashed, lineWidth, markers }`; all
+layers of one canvas share a single frame, so before/after pairs are aligned.

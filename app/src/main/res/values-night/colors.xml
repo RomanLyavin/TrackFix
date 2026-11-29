@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand">#4ADE9F</color>
+    <color name="brand_dark">#0B2A20</color>
+    <color name="brand_light">#123A2B</color>
+    <color name="accent">#FFC857</color>
+    <color name="background">#101613</color>
+    <color name="surface">#18211D</color>
+    <color name="surface_variant">#222E28</color>
+    <color name="text_primary">#EAF3EE</color>
+    <color name="text_secondary">#B9C9C0</color>
+    <color name="text_tertiary">#8FA298</color>
+    <color name="card_stroke">#2E3C34</color>
+    <color name="success">#5ED6A6</color>
+    <color name="warning">#FFC857</color>
+    <color name="warning_bg">#3A2E12</color>
+    <color name="warning_stroke">#6B5420</color>
+    <color name="error">#FF8A80</color>
+    <color name="white">#FFFFFF</color>
+    <color name="ic_launcher_background">#0B6E4F</color>
+</resources>

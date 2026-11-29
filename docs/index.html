@@ -6,6 +6,17 @@
   <meta name="description" content="TrackFix Web — исправление GPS-треков, объединение GPX и FIT, наложение данных тренировки на фото. Все вычисления выполняются в браузере.">
   <title>TrackFix Web</title>
   <link rel="icon" href="assets/kr_logo.jpg" type="image/jpeg">
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem('trackfix-theme');
+        var dark = stored === 'dark' || (!stored && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      } catch (error) {
+        document.documentElement.dataset.theme = 'light';
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -18,7 +29,11 @@
           <small>GPS, объединение и фото — без загрузки файлов на сервер</small>
         </span>
       </a>
-      <nav class="header-actions" aria-label="Дополнительно">
+      <label class="theme-toggle">
+          <input type="checkbox" id="theme-toggle">
+          <span>Тёмный режим</span>
+        </label>
+        <nav class="header-actions" aria-label="Дополнительно">
         <button type="button" class="btn btn-ghost" data-open="support">Поддержать</button>
         <button type="button" class="btn btn-ghost" data-open="about">О программе</button>
       </nav>
@@ -70,6 +85,9 @@
             <span class="file-icon">01</span>
             <strong>Исходный трек</strong>
             <span class="file-name" id="original-name">Файл не выбран</span>
+        <div class="track-preview" data-preview-box="original" hidden>
+          <canvas data-preview="original" aria-hidden="true"></canvas>
+        </div>
             <small>GPX или FIT с координатами и датчиками</small>
           </label>
           <label class="file-drop" id="drop-reference">
@@ -77,6 +95,9 @@
             <span class="file-icon">02</span>
             <strong>Эталонный маршрут</strong>
             <span class="file-name" id="reference-name">Файл не выбран</span>
+        <div class="track-preview" data-preview-box="reference" hidden>
+          <canvas data-preview="reference" aria-hidden="true"></canvas>
+        </div>
             <small>Корректный GPX или FIT той же трассы</small>
           </label>
         </div>
@@ -101,6 +122,16 @@
           <button type="button" class="btn btn-outline" id="fix-download" disabled>Сохранить GPX</button>
         </div>
         <div class="result" id="fix-result" hidden></div>
+        <div class="preview-pair" id="fix-preview" hidden>
+          <div class="preview-panel">
+            <span class="preview-caption">Исходный трек</span>
+            <canvas data-preview="fix-preview-before" aria-hidden="true"></canvas>
+          </div>
+          <div class="preview-panel">
+            <span class="preview-caption">Готово</span>
+            <canvas data-preview="fix-preview-after" aria-hidden="true"></canvas>
+          </div>
+        </div>
       </section>
 
       <!-- MERGE -->
@@ -127,6 +158,16 @@
           <button type="button" class="btn btn-outline" id="merge-download" disabled>Сохранить GPX</button>
         </div>
         <div class="result" id="merge-result" hidden></div>
+        <div class="preview-pair" id="merge-preview" hidden>
+          <div class="preview-panel">
+            <span class="preview-caption">Исходный трек</span>
+            <canvas data-preview="merge-preview-before" aria-hidden="true"></canvas>
+          </div>
+          <div class="preview-panel">
+            <span class="preview-caption">Готово</span>
+            <canvas data-preview="merge-preview-after" aria-hidden="true"></canvas>
+          </div>
+        </div>
       </section>
 
       <!-- PHOTO -->
@@ -145,6 +186,9 @@
             <span class="file-icon">04</span>
             <strong>Трек тренировки</strong>
             <span class="file-name" id="photo-track-name">Файл не выбран</span>
+        <div class="track-preview" data-preview-box="photo-track" hidden>
+          <canvas data-preview="photo-track" aria-hidden="true"></canvas>
+        </div>
             <small>GPX или FIT с показателями</small>
           </label>
           <label class="file-drop" id="drop-photo-image">

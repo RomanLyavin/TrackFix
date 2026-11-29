@@ -169,6 +169,15 @@
                         android:textAppearance="@style/TextAppearance.TrackFix.Small"
                         android:visibility="gone" />
 
+                    <com.trackfix.app.TrackPreviewView
+                        android:id="@+id/originalPreview"
+                        android:layout_width="match_parent"
+                        android:layout_height="120dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_preview"
+                        android:importantForAccessibility="no"
+                        android:visibility="gone" />
+
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnPickOriginal"
                         style="@style/Widget.TrackFix.Button.Outlined"
@@ -256,6 +265,15 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
                         android:textAppearance="@style/TextAppearance.TrackFix.Small"
+                        android:visibility="gone" />
+
+                    <com.trackfix.app.TrackPreviewView
+                        android:id="@+id/referencePreview"
+                        android:layout_width="match_parent"
+                        android:layout_height="120dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_preview"
+                        android:importantForAccessibility="no"
                         android:visibility="gone" />
 
                     <com.google.android.material.button.MaterialButton
@@ -558,6 +576,15 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
                         android:textAppearance="@style/TextAppearance.TrackFix.Small"
+                        android:visibility="gone" />
+
+                    <com.trackfix.app.TrackPreviewView
+                        android:id="@+id/photoTrackPreview"
+                        android:layout_width="match_parent"
+                        android:layout_height="120dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_preview"
+                        android:importantForAccessibility="no"
                         android:visibility="gone" />
 
                     <com.google.android.material.button.MaterialButton
@@ -1073,6 +1100,44 @@
                     android:textColor="@color/warning"
                     android:visibility="gone" />
 
+                <LinearLayout
+                    android:id="@+id/resultPreviewRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/step_original"
+                        android:textAppearance="@style/TextAppearance.TrackFix.Small" />
+
+                    <com.trackfix.app.TrackPreviewView
+                        android:id="@+id/resultBeforePreview"
+                        android:layout_width="match_parent"
+                        android:layout_height="120dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_preview"
+                        android:importantForAccessibility="no" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/result_title"
+                        android:textAppearance="@style/TextAppearance.TrackFix.Small" />
+
+                    <com.trackfix.app.TrackPreviewView
+                        android:id="@+id/resultAfterPreview"
+                        android:layout_width="match_parent"
+                        android:layout_height="120dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_preview"
+                        android:importantForAccessibility="no" />
+                </LinearLayout>
+
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSave"
                     style="@style/Widget.TrackFix.Button"
@@ -1094,10 +1159,18 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <LinearLayout
+        <com.google.android.material.checkbox.MaterialCheckBox
+            android:id="@+id/cbDarkMode"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
+            android:text="@string/dark_mode"
+            android:textAppearance="@style/TextAppearance.TrackFix.Body" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
             android:orientation="horizontal">
 
             <com.google.android.material.button.MaterialButton

@@ -2,6 +2,8 @@ package com.trackfix.app
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -18,6 +20,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -41,6 +44,8 @@ import com.trackfix.app.core.MergeResult
 import com.trackfix.app.core.ProcessResult
 import com.trackfix.app.core.ReferenceInfo
 import com.trackfix.app.core.TrackInfo
+import com.trackfix.app.core.TrackPreview
+import com.trackfix.app.core.TrackPreviewBuilder
 import com.trackfix.app.update.ApkVerifier
 import com.trackfix.app.update.GitHubRelease
 import com.trackfix.app.update.GitHubUpdate
@@ -57,9 +62,26 @@ class MainActivity : AppCompatActivity() {
 
     private enum class Mode { FIX, MERGE, PHOTO }
 
-    private data class OriginalSelection(val uri: Uri, val name: String, val info: TrackInfo)
-    private data class ReferenceSelection(val uri: Uri, val name: String, val info: ReferenceInfo)
-    private data class MergeSelection(val uri: Uri, val name: String, val info: MergeFileInfo)
+    private data class OriginalSelection(
+        val uri: Uri,
+        val name: String,
+        val info: TrackInfo,
+        val preview: TrackPreview? = null
+    )
+
+    private data class ReferenceSelection(
+        val uri: Uri,
+        val name: String,
+        val info: ReferenceInfo,
+        val preview: TrackPreview? = null
+    )
+
+    private data class MergeSelection(
+        val uri: Uri,
+        val name: String,
+        val info: MergeFileInfo,
+        val preview: TrackPreview? = null
+    )
 
     private val executor = Executors.newSingleThreadExecutor()
     private var mode = Mode.FIX
@@ -77,6 +99,8 @@ class MainActivity : AppCompatActivity() {
     private var updateDialog: AlertDialog? = null
     private var updateBusy = false
     private var pendingUpdateApk: File? = null
+    private lateinit var themePreferences: SharedPreferences
+    private var themeChoice: ThemeChoice = ThemeChoice.FOLLOW_SYSTEM
 
     private val mergeTimeFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.forLanguageTag("ru-RU"))
@@ -118,6 +142,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAnother: MaterialButton
     private lateinit var btnAbout: MaterialButton
     private lateinit var btnSupport: MaterialButton
+    private lateinit var cbDarkMode: MaterialCheckBox
+    private lateinit var originalPreview: TrackPreviewView
+    private lateinit var referencePreview: TrackPreviewView
+    private lateinit var resultPreviewRow: View
+    private lateinit var resultBeforePreview: TrackPreviewView
+    private lateinit var resultAfterPreview: TrackPreviewView
 
     private val openOriginal = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -157,6 +187,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        themePreferences = getSharedPreferences(ThemePreference.PREFS_NAME, MODE_PRIVATE)
+        themeChoice = ThemePreference.read(themePreferences)
+        AppCompatDelegate.setDefaultNightMode(ThemePreference.delegateMode(themeChoice))
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
@@ -196,6 +229,23 @@ class MainActivity : AppCompatActivity() {
         btnAnother = findViewById(R.id.btnAnother)
         btnAbout = findViewById(R.id.btnAbout)
         btnSupport = findViewById(R.id.btnSupport)
+        cbDarkMode = findViewById(R.id.cbDarkMode)
+        originalPreview = findViewById(R.id.originalPreview)
+        referencePreview = findViewById(R.id.referencePreview)
+        resultPreviewRow = findViewById(R.id.resultPreviewRow)
+        resultBeforePreview = findViewById(R.id.resultBeforePreview)
+        resultAfterPreview = findViewById(R.id.resultAfterPreview)
+
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        cbDarkMode.isChecked = ThemePreference.isDark(themeChoice, systemDark)
+        cbDarkMode.setOnCheckedChangeListener { _, isChecked ->
+            val choice = if (isChecked) ThemeChoice.DARK else ThemeChoice.LIGHT
+            if (choice == themeChoice) return@setOnCheckedChangeListener
+            themeChoice = choice
+            ThemePreference.write(themePreferences, choice)
+            AppCompatDelegate.setDefaultNightMode(ThemePreference.delegateMode(choice))
+        }
 
         photoShareController = PhotoShareController(this, executor)
         photoShareController.bind()
@@ -315,6 +365,7 @@ class MainActivity : AppCompatActivity() {
         lastResult = null
         lastMergeResult = null
         resultCard.visibility = View.GONE
+        resultPreviewRow.visibility = View.GONE
         tvWarning.visibility = View.GONE
         btnSave.isEnabled = false
     }
@@ -333,6 +384,8 @@ class MainActivity : AppCompatActivity() {
         if (original == null) {
             tvOriginalName.setText(R.string.file_not_selected)
             tvOriginalInfo.visibility = View.GONE
+            originalPreview.setPreview(null)
+            originalPreview.visibility = View.GONE
             btnPickOriginal.setText(R.string.choose_gpx)
         } else {
             tvOriginalName.text = original.name
@@ -348,6 +401,9 @@ class MainActivity : AppCompatActivity() {
             parts.add(Geo.formatDistance(original.info.distanceMeters))
             tvOriginalInfo.text = parts.joinToString(" · ")
             tvOriginalInfo.visibility = View.VISIBLE
+            originalPreview.setPreview(original.preview)
+            originalPreview.visibility =
+                if (original.preview?.isEmpty == false) View.VISIBLE else View.GONE
             btnPickOriginal.setText(R.string.change_gpx)
         }
 
@@ -355,6 +411,8 @@ class MainActivity : AppCompatActivity() {
         if (reference == null) {
             tvReferenceName.setText(R.string.file_not_selected)
             tvReferenceInfo.visibility = View.GONE
+            referencePreview.setPreview(null)
+            referencePreview.visibility = View.GONE
             btnPickReference.setText(R.string.choose_gpx)
         } else {
             tvReferenceName.text = reference.name
@@ -369,6 +427,9 @@ class MainActivity : AppCompatActivity() {
             parts.add(Geo.formatDistance(reference.info.distanceMeters))
             tvReferenceInfo.text = parts.joinToString(" · ")
             tvReferenceInfo.visibility = View.VISIBLE
+            referencePreview.setPreview(reference.preview)
+            referencePreview.visibility =
+                if (reference.preview?.isEmpty == false) View.VISIBLE else View.GONE
             btnPickReference.setText(R.string.change_gpx)
         }
         updateActionButtons()
@@ -406,10 +467,12 @@ class MainActivity : AppCompatActivity() {
 
         executor.execute {
             try {
-                val info = FixEngine.inspectOriginal(readBytes(uri))
+                val bytes = readBytes(uri)
+                val info = FixEngine.inspectOriginal(bytes)
+                val preview = TrackPreviewBuilder.fromBytes(bytes)
                 runOnUiThread {
                     if (token != originalLoadToken || isFinishing || isDestroyed) return@runOnUiThread
-                    originalSelection = OriginalSelection(uri, name, info)
+                    originalSelection = OriginalSelection(uri, name, info, preview)
                     updateFileUi()
                 }
             } catch (e: Exception) {
@@ -437,10 +500,12 @@ class MainActivity : AppCompatActivity() {
 
         executor.execute {
             try {
-                val info = FixEngine.inspectReference(readBytes(uri))
+                val bytes = readBytes(uri)
+                val info = FixEngine.inspectReference(bytes)
+                val preview = TrackPreviewBuilder.fromReferenceBytes(bytes)
                 runOnUiThread {
                     if (token != referenceLoadToken || isFinishing || isDestroyed) return@runOnUiThread
-                    referenceSelection = ReferenceSelection(uri, name, info)
+                    referenceSelection = ReferenceSelection(uri, name, info, preview)
                     updateFileUi()
                 }
             } catch (e: Exception) {
@@ -480,8 +545,10 @@ class MainActivity : AppCompatActivity() {
             for (uri in snapshot) {
                 val name = displayName(uri)
                 try {
-                    val info = MergeEngine.inspect(readBytes(uri))
-                    loaded.add(MergeSelection(uri, name, info))
+                    val bytes = readBytes(uri)
+                    val info = MergeEngine.inspect(bytes)
+                    val preview = TrackPreviewBuilder.fromBytes(bytes)
+                    loaded.add(MergeSelection(uri, name, info, preview))
                 } catch (e: Exception) {
                     Log.e(TAG, "Cannot read merge track $name", e)
                     if (failure == null) failure = name to e
@@ -514,6 +581,10 @@ class MainActivity : AppCompatActivity() {
             row.findViewById<View>(R.id.btnMergeItemRemove).setOnClickListener {
                 removeMergeSelection(selection.uri)
             }
+            val previewView = row.findViewById<TrackPreviewView>(R.id.mergeItemPreview)
+            previewView.setPreview(selection.preview)
+            previewView.visibility =
+                if (selection.preview?.isEmpty == false) View.VISIBLE else View.GONE
             mergeFileList.addView(row)
         }
 
@@ -569,6 +640,7 @@ class MainActivity : AppCompatActivity() {
         lastResult = null
         lastMergeResult = null
         resultCard.visibility = View.GONE
+        resultPreviewRow.visibility = View.GONE
         tvWarning.visibility = View.GONE
         setProcessing(true)
 
@@ -587,12 +659,14 @@ class MainActivity : AppCompatActivity() {
                     referenceBytes = referenceBytes,
                     settings = settings
                 )
+                val before = TrackPreviewBuilder.fromBytes(originalBytes)
+                val after = TrackPreviewBuilder.fromFixResult(originalBytes, result.outputBytes)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     lastResult = result
                     lastMergeResult = null
                     setProcessing(false)
-                    showResult(result)
+                    showResult(result, before, after)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Cannot process track", e)
@@ -611,6 +685,7 @@ class MainActivity : AppCompatActivity() {
         lastResult = null
         lastMergeResult = null
         resultCard.visibility = View.GONE
+        resultPreviewRow.visibility = View.GONE
         tvWarning.visibility = View.GONE
         setProcessing(true)
 
@@ -618,12 +693,14 @@ class MainActivity : AppCompatActivity() {
             try {
                 val items = requested.map { MergeItem(it.name, readBytes(it.uri)) }
                 val result = MergeEngine.merge(items)
+                val before = TrackPreviewBuilder.fromInputList(items.map { it.bytes })
+                val after = TrackPreviewBuilder.fromBytes(result.outputBytes)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     lastResult = null
                     lastMergeResult = result
                     setProcessing(false)
-                    showMergeResult(result)
+                    showMergeResult(result, before, after)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Cannot merge tracks", e)
@@ -651,7 +728,11 @@ class MainActivity : AppCompatActivity() {
         updateActionButtons()
     }
 
-    private fun showResult(result: ProcessResult) {
+    private fun showResult(
+        result: ProcessResult,
+        before: TrackPreview?,
+        after: TrackPreview?
+    ) {
         val stats = result.stats
         val lines = mutableListOf<String>()
         lines.add(getString(R.string.summary_points, stats.totalPoints))
@@ -731,10 +812,14 @@ class MainActivity : AppCompatActivity() {
             tvWarning.visibility = View.GONE
         }
 
-        showResultCard()
+        showResultCard(before, after)
     }
 
-    private fun showMergeResult(result: MergeResult) {
+    private fun showMergeResult(
+        result: MergeResult,
+        before: TrackPreview?,
+        after: TrackPreview?
+    ) {
         val lines = mutableListOf<String>()
         lines.add(
             getString(
@@ -781,10 +866,14 @@ class MainActivity : AppCompatActivity() {
             tvWarning.visibility = View.GONE
         }
 
-        showResultCard()
+        showResultCard(before, after)
     }
 
-    private fun showResultCard() {
+    private fun showResultCard(before: TrackPreview?, after: TrackPreview?) {
+        resultBeforePreview.setPreview(before)
+        resultAfterPreview.setPreview(after)
+        val hasPreview = (before?.isEmpty == false) || (after?.isEmpty == false)
+        resultPreviewRow.visibility = if (hasPreview) View.VISIBLE else View.GONE
         resultCard.visibility = View.VISIBLE
         updateActionButtons()
         scrollView.post {
@@ -851,6 +940,7 @@ class MainActivity : AppCompatActivity() {
             lastResult = null
             lastMergeResult = null
             resultCard.visibility = View.GONE
+            resultPreviewRow.visibility = View.GONE
             tvWarning.visibility = View.GONE
             updateFileUi()
             try {

@@ -14,6 +14,7 @@
     <color name="success">#127A55</color>
     <color name="warning">#9A6700</color>
     <color name="warning_bg">#FFF4D6</color>
+    <color name="warning_stroke">#E8D39A</color>
     <color name="error">#B3261E</color>
     <color name="white">#FFFFFF</color>
     <color name="ic_launcher_background">#0B6E4F</color>

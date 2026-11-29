@@ -121,6 +121,8 @@
     <string name="photo_file_name">trackfix_%1$s.png</string>
     <string name="photo_share_text">Моя тренировка в TrackFix</string>
 
+    <string name="dark_mode">Тёмный режим</string>
+
     <string name="about_button">О программе</string>
     <string name="support_button">Поддержать</string>
     <string name="about_title">О программе</string>

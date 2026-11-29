@@ -1,4 +1,5 @@
 import { WEB_VERSION } from './version.js';
+import { compareTracks, renderTrackPreview } from './js/preview.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -31,6 +32,181 @@ const state = {
 };
 
 let toastTimer = null;
+
+const THEME_KEY = 'trackfix-theme';
+const previews = new Map();
+const previewTokens = new WeakMap();
+
+function storedTheme() {
+  try {
+    return window.localStorage.getItem(THEME_KEY);
+  } catch (error) {
+    return null;
+  }
+}
+
+function cssVariable(name, fallback) {
+  const value = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+function previewPalette() {
+  return {
+    surface: cssVariable('--preview-surface', 'transparent'),
+    before: cssVariable('--preview-before', '#7e8b85'),
+    after: cssVariable('--preview-after', '#0b6e4f'),
+    changed: cssVariable('--preview-changed', '#e8a317'),
+    start: cssVariable('--preview-start', '#127a55'),
+    finish: cssVariable('--preview-finish', '#b3261e')
+  };
+}
+
+function drawPreview(canvas) {
+  const provider = previews.get(canvas);
+  if (!provider) return;
+  const spec = provider();
+  if (!spec) return;
+  const rect = canvas.getBoundingClientRect();
+  const width = Math.round(rect.width || canvas.clientWidth || 0);
+  const height = Math.round(rect.height || canvas.clientHeight || 0);
+  if (width < 2 || height < 2) return;
+  const ratio = Math.max(1, window.devicePixelRatio || 1);
+  const pixelWidth = Math.round(width * ratio);
+  const pixelHeight = Math.round(height * ratio);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  const layers = spec.layers.map((layer) => ({
+    ...layer,
+    color: layer.colorVar ? cssVariable(layer.colorVar, layer.color) : layer.color
+  }));
+  renderTrackPreview(ctx, layers, { ...spec.options, width, height, palette: previewPalette() });
+}
+
+function drawAllPreviews() {
+  previews.forEach((provider, canvas) => drawPreview(canvas));
+}
+
+function setPreview(canvas, layers, options = {}) {
+  if (!canvas) return;
+  const box = canvas.closest('.track-preview');
+  const pair = canvas.closest('.preview-pair');
+  if (box) box.hidden = false;
+  if (pair) pair.hidden = false;
+  previews.set(canvas, () => ({ layers, options }));
+  drawPreview(canvas);
+}
+
+function clearPreview(canvas) {
+  if (!canvas) return;
+  previews.delete(canvas);
+  const box = canvas.closest('.track-preview');
+  if (box) box.hidden = true;
+  const ctx = canvas.getContext('2d');
+  if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function hidePreviewPair(id) {
+  const pair = $(`#${id}`);
+  if (!pair) return;
+  pair.hidden = true;
+  $$('canvas', pair).forEach((canvas) => previews.delete(canvas));
+}
+
+function showPreviewPair(id, before, after) {
+  const pair = $(`#${id}`);
+  if (!pair || (!before.length && !after.length)) {
+    hidePreviewPair(id);
+    return;
+  }
+  const comparison = compareTracks(before, after);
+  const canvases = $$('canvas', pair);
+  setPreview(canvases[0], [
+    { points: before, highlight: comparison.beforeChanged, colorVar: '--preview-before', dashed: true, markers: false }
+  ]);
+  setPreview(canvases[1], [
+    { points: after, highlight: comparison.afterChanged, colorVar: '--preview-after', markers: true }
+  ]);
+}
+
+async function previewPointsFromFile(file, reference = false) {
+  if (!file) return [];
+  const { parseTrack } = await import('./js/core/fixengine.js');
+  const parsed = parseTrack(await readBytes(file), file.name, { reference });
+  return Array.isArray(parsed.points) ? parsed.points : [];
+}
+
+function previewNamespaces(text) {
+  if (/xmlns:gpxtpx\s*=/i.test(text)) return text;
+  return text.replace(/<gpx\b/i,
+    '<gpx xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"');
+}
+
+async function previewPointsFromText(text, name) {
+  if (!text) return [];
+  const { parseTrack } = await import('./js/core/fixengine.js');
+  const parsed = parseTrack(new TextEncoder().encode(previewNamespaces(text)), name);
+  return Array.isArray(parsed.points) ? parsed.points : [];
+}
+
+function nextPreviewToken(canvas) {
+  const token = (previewTokens.get(canvas) || 0) + 1;
+  previewTokens.set(canvas, token);
+  return token;
+}
+
+async function setFilePreview(canvas, file, reference = false) {
+  if (!canvas) return;
+  const token = nextPreviewToken(canvas);
+  if (!file) {
+    clearPreview(canvas);
+    return;
+  }
+  try {
+    const points = await previewPointsFromFile(file, reference);
+    if (previewTokens.get(canvas) !== token) return;
+    if (!points.length) {
+      clearPreview(canvas);
+      return;
+    }
+    setPreview(canvas, [{ points, colorVar: '--preview-after', markers: true }]);
+  } catch (error) {
+    if (previewTokens.get(canvas) === token) clearPreview(canvas);
+  }
+}
+
+function bindTheme() {
+  const toggle = $('#theme-toggle');
+  if (!toggle) return;
+  const media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  const apply = (theme, persist) => {
+    document.documentElement.dataset.theme = theme;
+    toggle.checked = theme === 'dark';
+    if (persist) {
+      try {
+        window.localStorage.setItem(THEME_KEY, theme);
+      } catch (error) {
+        // Storage can be disabled; the in-memory choice still works.
+      }
+    }
+    drawAllPreviews();
+  };
+  const saved = storedTheme();
+  apply(saved === 'dark' || saved === 'light'
+    ? saved
+    : (media && media.matches ? 'dark' : 'light'), false);
+  toggle.addEventListener('change', () => apply(toggle.checked ? 'dark' : 'light', true));
+  if (media && typeof media.addEventListener === 'function') {
+    media.addEventListener('change', () => {
+      const value = storedTheme();
+      if (value !== 'dark' && value !== 'light') apply(media.matches ? 'dark' : 'light', false);
+    });
+  }
+}
 
 function fillVersion() {
   $$('[data-version]').forEach((node) => {
@@ -192,9 +368,12 @@ function bindTabs() {
         panel.hidden = !active;
         panel.classList.toggle('is-active', active);
       });
+      window.requestAnimationFrame(drawAllPreviews);
     });
   });
 }
+
+window.addEventListener('resize', drawAllPreviews);
 
 function bindDialogs() {
   $$('[data-open]').forEach((button) => {
@@ -240,6 +419,8 @@ function bindDrop(dropSelector, inputSelector, onFiles) {
 
 function renderMergeList() {
   const list = $('#merge-list');
+  hidePreviewPair('merge-preview');
+  $$('canvas', list).forEach((canvas) => previews.delete(canvas));
   list.replaceChildren();
   state.files.merge.forEach((file, index) => {
     const item = document.createElement('li');
@@ -259,8 +440,15 @@ function renderMergeList() {
         : 'Файлы не выбраны';
       renderMergeList();
     });
-    item.append(label, remove);
+    const previewBox = document.createElement('div');
+    previewBox.className = 'track-preview';
+    previewBox.hidden = true;
+    const canvas = document.createElement('canvas');
+    canvas.setAttribute('aria-hidden', 'true');
+    previewBox.append(canvas);
+    item.append(label, remove, previewBox);
     list.append(item);
+    void setFilePreview(canvas, file, false);
   });
 }
 
@@ -269,12 +457,16 @@ function bindFileInputs() {
     state.files.original = files[0] || null;
     $('#original-name').textContent = files[0]?.name || 'Файл не выбран';
     $('#drop-original').classList.toggle('has-file', Boolean(files[0]));
+    hidePreviewPair('fix-preview');
+    void setFilePreview($('[data-preview="original"]'), state.files.original, false);
   });
 
   bindDrop('#drop-reference', '#reference-file', (files) => {
     state.files.reference = files[0] || null;
     $('#reference-name').textContent = files[0]?.name || 'Файл не выбран';
     $('#drop-reference').classList.toggle('has-file', Boolean(files[0]));
+    hidePreviewPair('fix-preview');
+    void setFilePreview($('[data-preview="reference"]'), state.files.reference, true);
   });
 
   bindDrop('#drop-merge', '#merge-files', (files) => {
@@ -290,6 +482,7 @@ function bindFileInputs() {
     state.photo.stats = null;
     $('#photo-track-name').textContent = files[0]?.name || 'Файл не выбран';
     $('#drop-photo-track').classList.toggle('has-file', Boolean(files[0]));
+    void setFilePreview($('[data-preview="photo-track"]'), state.files.photoTrack, false);
     if (files[0]) void refreshPhotoMetrics();
   });
 
@@ -331,6 +524,7 @@ function bindFix() {
 
     setBusy(button, true, 'Исправление…');
     resultNode.hidden = true;
+    hidePreviewPair('fix-preview');
     try {
       const { process } = await import('./js/core/fixengine.js');
       const { FIX_WARNINGS } = await import('./js/core/trackfixer.js');
@@ -415,6 +609,11 @@ function bindFix() {
         : null;
 
       showCards(resultNode, cards, { warnings, note: clean });
+      void Promise.all([
+        previewPointsFromFile(original, false),
+        previewPointsFromText(state.fix.output, state.fix.name)
+      ]).then(([before, after]) => showPreviewPair('fix-preview', before, after))
+        .catch(() => hidePreviewPair('fix-preview'));
       toast('Трек исправлен');
     } catch (error) {
       showError(resultNode, error);
@@ -440,6 +639,7 @@ function bindMerge() {
 
     setBusy(button, true, 'Объединение…');
     resultNode.hidden = true;
+    hidePreviewPair('merge-preview');
     try {
       const { merge } = await import('./js/core/merge.js');
       const items = await Promise.all(state.files.merge.map(async (file) => ({
@@ -469,6 +669,14 @@ function bindMerge() {
       }
 
       showCards(resultNode, cards, { warnings });
+      void Promise.all([
+        Promise.all(state.files.merge.map((file) => previewPointsFromFile(file, false))),
+        previewPointsFromText(state.merge.output, state.merge.name)
+      ]).then(([inputTracks, after]) => showPreviewPair(
+        'merge-preview',
+        inputTracks.reduce((all, points) => all.concat(points), []),
+        after
+      )).catch(() => hidePreviewPair('merge-preview'));
       toast('Треки объединены');
     } catch (error) {
       showError(resultNode, error);
@@ -588,6 +796,7 @@ function bindPhoto() {
 }
 
 fillVersion();
+bindTheme();
 bindTabs();
 bindDialogs();
 bindFileInputs();

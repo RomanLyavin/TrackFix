@@ -33,6 +33,8 @@ import com.trackfix.app.core.Geo
 import com.trackfix.app.core.GpxCodec
 import com.trackfix.app.core.GpxException
 import com.trackfix.app.core.ShareMetric
+import com.trackfix.app.core.TrackPreview
+import com.trackfix.app.core.TrackPreviewBuilder
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -56,7 +58,8 @@ class PhotoShareController(
     private data class TrackSelection(
         val uri: Uri,
         val name: String,
-        val stats: ActivityStats
+        val stats: ActivityStats,
+        val preview: TrackPreview? = null
     )
 
     private enum class ActivityType {
@@ -96,6 +99,7 @@ class PhotoShareController(
 
     private lateinit var tvPhotoTrackName: TextView
     private lateinit var tvPhotoTrackInfo: TextView
+    private lateinit var photoTrackPreview: TrackPreviewView
     private lateinit var btnPickPhotoTrack: MaterialButton
     private lateinit var btnPickPhoto: MaterialButton
     private lateinit var tvPhotoMetricsNote: TextView
@@ -141,6 +145,7 @@ class PhotoShareController(
     fun bind() {
         tvPhotoTrackName = activity.findViewById(R.id.tvPhotoTrackName)
         tvPhotoTrackInfo = activity.findViewById(R.id.tvPhotoTrackInfo)
+        photoTrackPreview = activity.findViewById(R.id.photoTrackPreview)
         btnPickPhotoTrack = activity.findViewById(R.id.btnPickPhotoTrack)
         btnPickPhoto = activity.findViewById(R.id.btnPickPhoto)
         tvPhotoMetricsNote = activity.findViewById(R.id.tvPhotoMetricsNote)
@@ -307,6 +312,7 @@ class PhotoShareController(
             try {
                 val file = FixEngine.parseTrackFile(readBytes(uri), name)
                 val stats = ActivityStatsCalculator.calculate(file)
+                val preview = TrackPreviewBuilder.fromGpxPoints(file.points)
                 activity.runOnUiThread {
                     if (token != trackLoadToken || activity.isFinishing ||
                         activity.isDestroyed
@@ -314,7 +320,7 @@ class PhotoShareController(
                         return@runOnUiThread
                     }
                     val firstTrack = trackSelection == null
-                    trackSelection = TrackSelection(uri, name, stats)
+                    trackSelection = TrackSelection(uri, name, stats, preview)
                     loadingTrack = false
                     applyMetricSelection(stats, firstTrack)
                     updateTrackUi()
@@ -420,6 +426,8 @@ class PhotoShareController(
         if (selection == null) {
             tvPhotoTrackName.setText(R.string.file_not_selected)
             tvPhotoTrackInfo.visibility = View.GONE
+            photoTrackPreview.setPreview(null)
+            photoTrackPreview.visibility = View.GONE
             btnPickPhotoTrack.setText(R.string.choose_gpx)
             return
         }
@@ -441,6 +449,9 @@ class PhotoShareController(
             )
         }
         tvPhotoTrackInfo.visibility = View.VISIBLE
+        photoTrackPreview.setPreview(selection.preview)
+        photoTrackPreview.visibility =
+            if (selection.preview?.isEmpty == false) View.VISIBLE else View.GONE
         btnPickPhotoTrack.setText(R.string.change_gpx)
     }
 
