@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
-import { appJwt } from '../github.js';
+import { createHash, generateKeyPairSync, verify } from 'node:crypto';
+import { appJwt, publicKeyFingerprintBase64 } from '../github.js';
 import {
   HttpError,
   MAX_TOTAL_BYTES,
@@ -108,6 +108,23 @@ test('app JWT is RS256 and uses the configured App ID', async () => {
   assert.ok(payload.exp > payload.iat);
 });
 
+test('JWT signature verifies with the matching public key', async () => {
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const jwt = await appJwt(
+    { GITHUB_APP_ID: '123456', GITHUB_PRIVATE_KEY: pem },
+    Date.UTC(2026, 10, 29, 12, 0, 0)
+  );
+  const [header, payload, signature] = jwt.split('.');
+  const valid = verify(
+    'RSA-SHA256',
+    Buffer.from(`${header}.${payload}`),
+    publicKey,
+    Buffer.from(signature, 'base64url')
+  );
+  assert.equal(valid, true);
+});
+
 test('app JWT accepts a quoted one-line private key secret', async () => {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
@@ -117,4 +134,29 @@ test('app JWT accepts a quoted one-line private key secret', async () => {
     Date.UTC(2026, 10, 29, 12, 0, 0)
   );
   assert.equal(jwt.split('.').length, 3);
+});
+
+test('JWT issuer prefers the GitHub App client ID', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const jwt = await appJwt(
+    {
+      GITHUB_CLIENT_ID: 'Iv1.abc123',
+      GITHUB_APP_ID: '123456',
+      GITHUB_PRIVATE_KEY: pem
+    },
+    Date.UTC(2026, 10, 29, 12, 0, 0)
+  );
+  const payload = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString());
+  assert.equal(payload.iss, 'Iv1.abc123');
+});
+
+test('public key fingerprint matches the SPKI SHA-256 shown by GitHub', async () => {
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const expected = createHash('sha256')
+    .update(publicKey.export({ type: 'spki', format: 'der' }))
+    .digest('base64');
+  const actual = await publicKeyFingerprintBase64({ GITHUB_PRIVATE_KEY: pem });
+  assert.equal(actual, expected);
 });

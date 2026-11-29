@@ -2,5 +2,6 @@
 # Never commit the filled file.
 
 GITHUB_APP_ID=123456
+GITHUB_CLIENT_ID=Iv1.xxxxxxxxxxxxxxxx
 GITHUB_INSTALLATION_ID=12345678
 GITHUB_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"

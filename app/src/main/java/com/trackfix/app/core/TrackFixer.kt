@@ -132,6 +132,25 @@ class TrackFixer(
     private val reference: ReferencePath,
     private val settings: FixSettings
 ) {
+    /**
+     * Follow-reference mode cannot insert points, so a long unrecorded interval
+     * must not become one chord across the reference: that cuts off all the
+     * bends and makes the result much shorter than the route. Cap each step to
+     * about five average sampling steps; the exact global scale then spreads
+     * the bounded prefix over the whole reference.
+     */
+    private fun boundedPrefixMeters(prefix: DoubleArray, totalLength: Double): DoubleArray {
+        if (!totalLength.isFinite() || totalLength <= 1.0 || prefix.size < 2) return prefix
+        val cap = maxOf(10.0, 5.0 * totalLength / (prefix.size - 1))
+        val result = DoubleArray(prefix.size)
+        result[0] = prefix[0]
+        for (i in 1 until prefix.size) {
+            val delta = (prefix[i] - prefix[i - 1]).coerceIn(0.0, cap)
+            result[i] = result[i - 1] + delta
+        }
+        return result
+    }
+
     fun fix(input: List<TrackPoint>): FixResult {
         val n = input.size
         val lat = Array<Double?>(n) { input[it].lat }
@@ -195,20 +214,30 @@ class TrackFixer(
         val sourceFallbackSpeed = SourceDistance.medianSpeed(input)
             ?.takeIf { it > 0.0 } ?: medianSpeed
         val sourcePrefix = SourceDistance.prefixMeters(input, sourceFallbackSpeed)
+        val referenceLengthForMapping = if (reference.paths.size == 1) {
+            reference.paths[0].totalLength
+        } else {
+            reference.totalLength
+        }
+        val followPrefix = if (settings.followReference) {
+            boundedPrefixMeters(sourcePrefix, referenceLengthForMapping)
+        } else {
+            sourcePrefix
+        }
         val distanceAlignment = if (reference.paths.size == 1) {
-            computeDistanceAlignment(input, valid, sourcePrefix, reference.paths[0])
+            computeDistanceAlignment(input, valid, followPrefix, reference.paths[0])
         } else {
             null
         }
         val progressAlignment = computeProgress(
-            input, valid, sourcePrefix, medianSpeed, threshold
+            input, valid, followPrefix, medianSpeed, threshold
         )
 
         if (settings.followReference) {
             return followReference(
                 input, valid, lat, lon, ele, coordinateChanged, elevationFilled,
                 warnings, progressAlignment, distanceAlignment, nearest, deviation,
-                sourcePrefix, threshold, distanceBefore, maxJumpBefore, speedLimit
+                followPrefix, threshold, distanceBefore, maxJumpBefore, speedLimit
             )
         }
 

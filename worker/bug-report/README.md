@@ -13,9 +13,13 @@ Create or configure a GitHub App with these repository permissions:
 
 Install it on `RomanLyavin/TrackFix`. You need:
 
-- App ID
+- Client ID (recommended JWT issuer, shown as `Iv1....` on the App settings page)
+- App ID (fallback issuer)
 - Installation ID (the numeric ID from the installation)
 - Private key
+
+The Worker uses `GITHUB_CLIENT_ID` as the JWT `iss` when it is set, and falls
+back to `GITHUB_APP_ID` otherwise.
 
 The Worker expects an unencrypted PKCS#8 private key. GitHub often downloads a
 PKCS#1 key (`BEGIN RSA PRIVATE KEY`); convert it first:
@@ -33,6 +37,7 @@ escapes, as in the example.
 For a deployed Worker, set the same values as Cloudflare secrets instead:
 
 ```powershell
+npx wrangler secret put GITHUB_CLIENT_ID
 npx wrangler secret put GITHUB_APP_ID
 npx wrangler secret put GITHUB_INSTALLATION_ID
 npx wrangler secret put GITHUB_PRIVATE_KEY

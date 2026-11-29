@@ -41,8 +41,9 @@ git status
    - **Contents** → `Read and write`.
 5. В разделе **Where can this GitHub App be installed?** выберите `Only on this account`.
 6. Нажмите **Create GitHub App**.
-7. На странице приложения скопируйте **App ID**.
-8. Нажмите **Generate a private key**. Скачается файл `.pem`.
+7. На странице приложения скопируйте **Client ID** вида `Iv1.xxxxxxxxxxxxxxxx`. GitHub рекомендует использовать именно его как `iss` в JWT.
+8. Также скопируйте **App ID** — он остаётся запасным вариантом.
+9. Нажмите **Generate a private key**. Скачается файл `.pem`.
 9. Нажмите **Install App**, выберите аккаунт и репозиторий `RomanLyavin/TrackFix`.
 10. Узнайте installation ID:
     - откройте <https://github.com/settings/installations>;
@@ -91,10 +92,11 @@ Copy-Item .dev.vars.example .dev.vars
 notepad .dev.vars
 ```
 
-Заполните три строки:
+Заполните четыре строки:
 
 ```text
 GITHUB_APP_ID=123456
+GITHUB_CLIENT_ID=Iv1.xxxxxxxxxxxxxxxx
 GITHUB_INSTALLATION_ID=12345678
 GITHUB_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
 ```
@@ -127,12 +129,13 @@ npx wrangler dev
 Запишите секреты в Cloudflare:
 
 ```powershell
+npx wrangler secret put GITHUB_CLIENT_ID
 npx wrangler secret put GITHUB_APP_ID
 npx wrangler secret put GITHUB_INSTALLATION_ID
 npx wrangler secret put GITHUB_PRIVATE_KEY
 ```
 
-Каждая команда запросит значение. Для `GITHUB_PRIVATE_KEY` вставьте ту же одну строку с `\n`, но без префикса `GITHUB_PRIVATE_KEY=`.
+Каждая команда запросит значение. Для `GITHUB_PRIVATE_KEY` вставьте ту же одну строку с `\n`, но без префикса `GITHUB_PRIVATE_KEY=`. `GITHUB_CLIENT_ID` — это `Iv1....` со страницы GitHub App; он рекомендуется GitHub как `iss` для JWT.
 
 Задеплойте Worker:
 
@@ -244,6 +247,118 @@ npx wrangler tail
    ```text
    -----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----
    ```
+
+Если ошибка точно такая:
+
+```text
+GITHUB_APP_ID is not configured
+```
+
+значит секрет не задан в задеплоенном Worker. Файл `.dev.vars` используется только командой `npx wrangler dev`; задеплоенный Worker его не читает.
+
+Задайте все три секрета и снова задеплойте:
+
+```powershell
+Set-Location -LiteralPath "E:\Ai\OpenCode\TrackFix\worker\bug-report"
+npx wrangler secret put GITHUB_APP_ID
+npx wrangler secret put GITHUB_INSTALLATION_ID
+npx wrangler secret put GITHUB_PRIVATE_KEY
+npx wrangler secret list
+npx wrangler deploy
+```
+
+`npx wrangler secret list` показывает только названия секретов, не значения — этот вывод можно присылать.
+
+Важно: нужен именно **App ID** страницы GitHub App, а не **Client ID**. Installation ID — это число в адресе страницы `.../settings/installations/<число>`.
+
+Если появилась ошибка:
+
+```text
+GitHub API 401: {"message":"A JSON web token could not be decoded"}
+```
+
+значит GitHub отверг JWT приложения. Проверьте по порядку:
+
+1. `GITHUB_APP_ID` — цифровой **App ID**, а не `Client ID` вида `Iv1....`.
+2. `GITHUB_PRIVATE_KEY` — ключ скачан именно у этого GitHub App и начинается с `-----BEGIN PRIVATE KEY-----`.
+3. Если ключ пересоздавался, скачайте новый и заново задайте секрет.
+4. `GITHUB_INSTALLATION_ID` — число из `https://github.com/settings/installations/<число>`, приложение установлено на `RomanLyavin/TrackFix`.
+
+После любого изменения снова выполните:
+
+```powershell
+npx wrangler secret put GITHUB_APP_ID
+npx wrangler secret put GITHUB_INSTALLATION_ID
+npx wrangler secret put GITHUB_PRIVATE_KEY
+npx wrangler deploy
+```
+
+Если после перезадеплоя ошибка осталась, теперь в ней будет строка:
+
+```text
+JWT issuer="...", App ID="...", key SHA-256 prefix=..., key SHA256="..."
+```
+
+Это не секреты. Сверьте:
+
+- `JWT issuer` — рекомендуемый GitHub `Client ID` вида `Iv1....`; `App ID` должен быть ровно `5979462`, без кавычек, пробелов и префиксов.
+- `key SHA256="..."` должен дословно совпадать с `SHA256:` на странице GitHub App в разделе `Credentials → Key pairs`. Это самый надёжный признак.
+- `key SHA-256 prefix` — дополнительная проверка: первые 16 символов хэша приватного DER.
+
+Преобразование `BEGIN RSA PRIVATE KEY` → `BEGIN PRIVATE KEY` не меняет сам ключ: это другой формат упаковки того же RSA-ключа. Отпечаток публичного ключа остаётся тем же.
+
+Посчитать хэш локально:
+
+```powershell
+$openssl = "C:\Program Files\Git\usr\bin\openssl.exe"
+$pem = "$env:USERPROFILE\Downloads\trackfix-bug-report-key.pkcs8.pem"
+& $openssl pkcs8 -topk8 -nocrypt -in $pem -outform DER | & $openssl dgst -sha256
+```
+
+Если значения не совпадают, значит в Cloudflare записаны другие данные, даже если локальные файлы верные. Перезадайте секреты и снова выполните `npx wrangler deploy`.
+
+Если `Effective App ID` и `key SHA-256 prefix` совпадают с локальными, но GitHub всё равно возвращает `401`, значит этот ключ не принадлежит приложению с таким App ID. В текущей версии GitHub нужный раздел называется `Credentials → Key pairs`, а не `Private keys`. `Client secrets` не используется.
+
+GitHub показывает отпечаток SHA-256 в base64. Посчитайте локально в обоих форматах:
+
+```powershell
+$openssl = "C:\Program Files\Git\usr\bin\openssl.exe"
+$pem = "$env:USERPROFILE\Downloads\trackfix-bug-report-key.pkcs8.pem"
+$hex = ((& $openssl pkey -in $pem -pubout -outform DER | & $openssl dgst -sha256) -replace '.*= ', '').Trim()
+$bytes = New-Object byte[] ($hex.Length / 2)
+for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($hex.Substring($i * 2, 2), 16) }
+"HEX=$hex"
+"BASE64=" + [Convert]::ToBase64String($bytes)
+```
+
+Строка `BASE64=` должна дословно совпадать с отпечатком `SHA256:` на странице GitHub. Если не совпадает, нажмите в `Key pairs` создание/key generation, скачайте новый ключ именно у этого GitHub App, преобразуйте его в PKCS#8 и заново задайте `GITHUB_PRIVATE_KEY`.
+
+Если отпечаток и App ID совпадают, а GitHub всё равно пишет `A JSON web token could not be decoded`, проверьте версию Worker. В одной из версий подпись JWT кодировалась как строка: байты подписи превращались в текст вида `12,34,56,...`, поэтому токен был недействительным при любых правильных секретах. Исправление проверяется тестом `JWT signature verifies with the matching public key`:
+
+```powershell
+cd E:\Ai\OpenCode\TrackFix\worker\bug-report
+npm test
+npx wrangler deploy
+```
+
+Если снова появилось `Failed to fetch`, но в `npx wrangler tail` нет строки `POST`, запрос не дошёл до Worker. Проверьте в консоли браузера, какой адрес реально загружен:
+
+```javascript
+import('./js/bug-report-config.js').then((m) => console.log(m.BUG_REPORT_ENDPOINT))
+```
+
+Должно быть:
+
+```text
+https://trackfix-bug-report.trackfix-bug-report.workers.dev
+```
+
+Если там старый адрес `dash.cloudflare.com`, браузер использует кэш:
+
+1. Откройте вкладку в режиме инкогнито и проверьте ещё раз.
+2. Либо в DevTools → Network включите `Disable cache` и нажмите `Ctrl+F5`.
+
+Service worker на сайте не используется, поэтому инкогнито гарантированно покажет свежую версию.
 
 ## Важные замечания
 

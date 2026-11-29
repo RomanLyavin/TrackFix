@@ -117,3 +117,29 @@ test('worker exposes configuration errors instead of a generic message', async (
     console.error = originalError;
   }
 });
+
+test('worker reports which GitHub call failed', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  console.error = () => {};
+  globalThis.fetch = async (url) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/app/installations/777/access_tokens') {
+      return response({ message: 'bad jwt' }, 401);
+    }
+    throw new Error(`Unexpected fetch: ${path}`);
+  };
+  try {
+    const result = await worker.fetch(
+      makeRequest([[new Uint8Array([1]), 'track.fit']]),
+      envWithKey()
+    );
+    const payload = await result.json();
+    assert.equal(result.status, 502);
+    assert.match(payload.error, /\/app\/installations\/777\/access_tokens/);
+    assert.match(payload.error, /GITHUB_APP_ID/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalError;
+  }
+});

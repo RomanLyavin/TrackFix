@@ -517,6 +517,25 @@ class TrackFixer {
     this.settings = settings;
   }
 
+  /**
+   * Follow-reference mode cannot insert points, so a long unrecorded interval
+   * must not become one chord across the reference: that cuts off all the
+   * bends and makes the result much shorter than the route. Cap each step to
+   * about five average sampling steps; the exact global scale then spreads
+   * the bounded prefix over the whole reference.
+   */
+  boundedPrefixMeters(prefix, totalLength) {
+    if (!finite(totalLength) || totalLength <= 1.0 || prefix.length < 2) return prefix;
+    const cap = max(10.0, (5.0 * totalLength) / (prefix.length - 1));
+    const bounded = new Array(prefix.length).fill(0.0);
+    bounded[0] = prefix[0];
+    for (let index = 1; index < prefix.length; index++) {
+      const delta = clamp(prefix[index] - prefix[index - 1], 0.0, cap);
+      bounded[index] = bounded[index - 1] + delta;
+    }
+    return bounded;
+  }
+
   fix(sourceInput) {
     const input = sourceInput.map(normalizePoint);
     const n = input.length;
@@ -580,15 +599,21 @@ class TrackFixer {
       ? sourceMedianSpeed
       : medianSpeed;
     const sourcePrefix = SourceDistance.prefixMeters(input, sourceFallbackSpeed);
+    const referenceLengthForMapping = this.reference.paths.length === 1
+      ? this.reference.paths[0].totalLength
+      : this.reference.totalLength;
+    const followPrefix = this.settings.followReference
+      ? this.boundedPrefixMeters(sourcePrefix, referenceLengthForMapping)
+      : sourcePrefix;
     const distanceAlignment = this.reference.paths.length === 1
-      ? this.computeDistanceAlignment(input, valid, sourcePrefix, this.reference.paths[0])
+      ? this.computeDistanceAlignment(input, valid, followPrefix, this.reference.paths[0])
       : null;
-    const progressAlignment = this.computeProgress(input, valid, sourcePrefix, medianSpeed, threshold);
+    const progressAlignment = this.computeProgress(input, valid, followPrefix, medianSpeed, threshold);
 
     if (this.settings.followReference) {
       return this.followReference(
         input, valid, lat, lon, ele, coordinateChanged, elevationFilled, warnings,
-        progressAlignment, distanceAlignment, nearest, deviation, sourcePrefix,
+        progressAlignment, distanceAlignment, nearest, deviation, followPrefix,
         threshold, distanceBefore, maxJumpBefore, speedLimit
       );
     }
