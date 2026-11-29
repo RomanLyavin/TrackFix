@@ -97,3 +97,23 @@ test('worker requires POST for the report endpoint', async () => {
   assert.equal(result.status, 405);
   assert.equal(result.headers.get('Access-Control-Allow-Origin'), '*');
 });
+
+test('worker exposes configuration errors instead of a generic message', async () => {
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    const env = {
+      ...envWithKey(),
+      GITHUB_PRIVATE_KEY: '-----BEGIN RSA PRIVATE KEY-----\ninvalid'
+    };
+    const result = await worker.fetch(
+      makeRequest([[new Uint8Array([1]), 'track.fit']]),
+      env
+    );
+    const payload = await result.json();
+    assert.equal(result.status, 500);
+    assert.match(payload.error, /PKCS8/);
+  } finally {
+    console.error = originalError;
+  }
+});

@@ -46,8 +46,14 @@ export default {
         issueUrl: issue.html_url
       }, 201), request);
     } catch (error) {
-      const status = error instanceof HttpError ? error.status : 500;
-      const message = status < 500 ? error.message : 'Internal bug-report error';
+      // Log only the error name and message. Never log env values or tokens.
+      console.error('Bug report failed', {
+        name: error?.name,
+        message: error?.message
+      });
+      const knownError = error instanceof HttpError;
+      const status = knownError ? error.status : 500;
+      const message = knownError ? error.message : 'Internal bug-report error';
       return withCors(json({ ok: false, error: message }, status), request);
     }
   }

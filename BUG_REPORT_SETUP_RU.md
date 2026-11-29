@@ -225,6 +225,26 @@ cd E:\Ai\OpenCode\TrackFix\worker\bug-report
 npx wrangler tail
 ```
 
+Если сайт показывает `Internal bug-report error`:
+
+1. Перезадеплойте Worker из текущей папки:
+
+   ```powershell
+   npx wrangler deploy
+   ```
+
+2. Повторите отправку. После исправления ответ и логи показывают точную причину, а не общий текст.
+3. Если причина связана с `GITHUB_PRIVATE_KEY`, проверьте:
+   - первая строка исходного `.pem` должна быть `-----BEGIN RSA PRIVATE KEY-----`;
+   - после преобразования — `-----BEGIN PRIVATE KEY-----`;
+   - в секрете Cloudflare не должно быть кавычек и префикса `GITHUB_PRIVATE_KEY=`.
+
+   Пример правильного значения секрета:
+
+   ```text
+   -----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----
+   ```
+
 ## Важные замечания
 
 - Для Android нужно собрать и установить APK из обновлённого кода. В уже опубликованном APK 1.8.0 этой формы нет.

@@ -17,7 +17,11 @@ function base64UrlEncode(input) {
 }
 
 function privateKeyDer(env) {
-  const pem = String(env.GITHUB_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+  let pem = String(env.GITHUB_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+  // A value copied from .dev.vars often keeps its surrounding quotes.
+  if ((pem.startsWith('"') && pem.endsWith('"')) || (pem.startsWith("'") && pem.endsWith("'"))) {
+    pem = pem.slice(1, -1).trim();
+  }
   if (!pem.includes('BEGIN PRIVATE KEY')) {
     throw new HttpError(500, 'GITHUB_PRIVATE_KEY must be an unencrypted PKCS8 PEM');
   }

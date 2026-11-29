@@ -107,3 +107,14 @@ test('app JWT is RS256 and uses the configured App ID', async () => {
   assert.equal(payload.iss, '123456');
   assert.ok(payload.exp > payload.iat);
 });
+
+test('app JWT accepts a quoted one-line private key secret', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const oneLine = `"${pem.replace(/\r?\n/g, '\\n')}"`;
+  const jwt = await appJwt(
+    { GITHUB_APP_ID: '123456', GITHUB_PRIVATE_KEY: oneLine },
+    Date.UTC(2026, 10, 29, 12, 0, 0)
+  );
+  assert.equal(jwt.split('.').length, 3);
+});
