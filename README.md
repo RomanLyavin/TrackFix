@@ -118,8 +118,8 @@ adb install -r TrackFix-1.8.0.apk
 | 1.7.6 | Маршрут восстановлен по эталону | [APK](https://github.com/RomanLyavin/TrackFix/releases/download/v1.7.6/TrackFix-1.7.6.apk) |
 | 1.7.4 | Исправлены неточности в окне «О программе» | [APK](https://github.com/RomanLyavin/TrackFix/releases/download/v1.7.4/TrackFix-1.7.4.apk) |
 | 1.7.5 | Маршрут восстановлен по эталону — В обычном режиме исправления приложение не добавляет и не удаляет точки, не меняет время и данные датчиков. | [APK](https://github.com/RomanLyavin/TrackFix/releases/download/v1.7.5/TrackFix-1.7.5.apk) |
-| 1.8.0 | Тёмный режим с сохранением выбора и предпросмотр формы трека по точкам у всех файлов и результатов | [APK](https://github.com/RomanLyavin/TrackFix/releases/download/v1.8.0/TrackFix-1.8.0.apk) |
 | 1.7.9 | Стабильный GPS сохраняется, исправляется только потерянный хвост; тип тренировки сохраняется при объединении | [APK](https://github.com/RomanLyavin/TrackFix/releases/download/v1.7.9/TrackFix-1.7.9.apk) |
+| 1.8.0 | Тёмный режим с сохранением выбора и предпросмотр формы трека по точкам у всех файлов и результатов | [APK](https://github.com/RomanLyavin/TrackFix/releases/download/v1.8.0/TrackFix-1.8.0.apk) |
 
 ## Как пользоваться
 
