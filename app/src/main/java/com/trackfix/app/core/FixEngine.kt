@@ -67,7 +67,20 @@ object FixEngine {
             throw GpxException("reference has fewer than two valid points", e)
         }
 
-        val points = original.trackPoints()
+        val originalPoints = original.trackPoints()
+        val pauseMask = if (settings.detectPauses) {
+            PauseFilter.pauseMask(originalPoints)
+        } else {
+            BooleanArray(0)
+        }
+        val pausePointsExcluded = pauseMask.count { it }
+        val source = if (pausePointsExcluded > 0) {
+            GpxCodec.removePoints(original, pauseMask)
+        } else {
+            original
+        }
+
+        val points = source.trackPoints()
         val hasAnyCoordinate = points.any { it.hasCoordinates }
         val result = if (hasAnyCoordinate) {
             TrackFixer(reference, settings).fix(points)
@@ -80,18 +93,18 @@ object FixEngine {
                 reference,
                 settings.fillMissingElevation
             )
-            GpxCodec.removeDistanceExtensions(original)
+            GpxCodec.removeDistanceExtensions(source)
             rebuilt
         }
-        GpxCodec.applyFixes(original, result)
-        GpxCodec.applyInsertedPoints(original, result.inserted)
-        val output = GpxCodec.serialize(original)
+        GpxCodec.applyFixes(source, result)
+        GpxCodec.applyInsertedPoints(source, result.inserted)
+        val output = GpxCodec.serialize(source)
         val name = GpxCodec.suggestedName(originalName, "_fixed")
 
         return ProcessResult(
             outputBytes = output,
             suggestedName = name,
-            stats = result.stats,
+            stats = result.stats.copy(pausePointsExcluded = pausePointsExcluded),
             warnings = result.warnings,
             referenceLengthMeters = reference.totalLength
         )

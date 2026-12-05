@@ -29,7 +29,13 @@ data class FixSettings(
      * regular repair uses, so repeated laps and self-crossings stay on the
      * correct branch.
      */
-    val followReference: Boolean = false
+    val followReference: Boolean = false,
+    /**
+     * Drop pause points before any calculation and from the output. A point is
+     * a pause when the file has cadence data and both speed and cadence are
+     * unusable there (see [PauseFilter]).
+     */
+    val detectPauses: Boolean = false
 )
 
 enum class FixWarning {
@@ -58,7 +64,8 @@ data class FixStats(
     val leadingFixed: Int = 0,
     val trailingFixed: Int = 0,
     val reconstructedCoordinates: Int = 0,
-    val insertedPoints: Int = 0
+    val insertedPoints: Int = 0,
+    val pausePointsExcluded: Int = 0
 )
 
 /**

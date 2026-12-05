@@ -4,6 +4,7 @@
 import { Geo } from './geo.js';
 import { GpxException, applyFixes, parseGpx, referencePaths, serializeGpx } from './gpx.js';
 import { parseFit, fitToGpx } from './fit.js';
+import { pauseMask } from './pause.js';
 import { ReferencePath } from './reference.js';
 import { fixTrack } from './trackfixer.js';
 
@@ -109,6 +110,22 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
     throw new GpxException('reference has fewer than two valid points');
   }
 
+  const pause = settings && settings.detectPauses ? pauseMask(original.points) : [];
+  let pausePointsExcluded = 0;
+  if (pause.length) {
+    const kept = [];
+    for (let index = 0; index < original.points.length; index++) {
+      if (pause[index]) {
+        pausePointsExcluded++;
+        continue;
+      }
+      const point = original.points[index];
+      point.index = kept.length;
+      kept.push(point);
+    }
+    if (pausePointsExcluded > 0) original.points = kept;
+  }
+
   const result = fixTrack(original.points, reference, settings || {});
   // applyFixes changes only lat/lon/ele. Point count, order, time, sensors,
   // <type> and every other part of the source document remain untouched.
@@ -118,7 +135,7 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
   return {
     outputText,
     suggestedName: suggestedName(originalName, '_fixed'),
-    stats: result.stats,
+    stats: { ...result.stats, pausePointsExcluded },
     warnings: result.warnings,
     referenceLengthMeters: reference.totalLength
   };

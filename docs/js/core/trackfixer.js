@@ -35,6 +35,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   maxDeviationMeters: 30.0,
   fillMissingElevation: true,
   followReference: false,
+  detectPauses: false,
   maxSpeedMetersPerSecond: 60.0
 });
 
@@ -1966,6 +1967,9 @@ export function fixTrack(input, reference, settings = {}) {
     followReference: settings.followReference === undefined
       ? DEFAULT_SETTINGS.followReference
       : Boolean(settings.followReference),
+    detectPauses: settings.detectPauses === undefined
+      ? DEFAULT_SETTINGS.detectPauses
+      : Boolean(settings.detectPauses),
     maxSpeedMetersPerSecond: finite(settings.maxSpeedMetersPerSecond)
       ? settings.maxSpeedMetersPerSecond
       : DEFAULT_SETTINGS.maxSpeedMetersPerSecond

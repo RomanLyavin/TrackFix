@@ -547,6 +547,7 @@ function bindFix() {
         maxDeviationMeters: Math.max(1, Number($('#deviation').value) || 30),
         fillMissingElevation: $('#fill-elevation').checked,
         followReference: $('#follow-reference').checked,
+        detectPauses: $('#detect-pauses').checked,
         maxSpeedMetersPerSecond: 60
       };
       const result = await process(
@@ -584,6 +585,9 @@ function bindFix() {
       }
       if (stats.filledElevations > 0) {
         cards.push(['Заполнено высот', `${stats.filledElevations}`]);
+      }
+      if (stats.pausePointsExcluded > 0) {
+        cards.push(['Исключено точек паузы', `${stats.pausePointsExcluded}`]);
       }
       if (stats.problemBlocks > 0) {
         cards.push(['Проблемных участков', `${stats.problemBlocks}`]);

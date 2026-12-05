@@ -87,6 +87,7 @@ FixSettings = {
   maxDeviationMeters: number = 30,
   fillMissingElevation: boolean = true,
   followReference: boolean = false,
+  detectPauses: boolean = false,
   maxSpeedMetersPerSecond: number = 60
 };
 
@@ -112,7 +113,19 @@ ProcessResult = {
 };
 ```
 
-`parseTrack` dispatches by extension (`fit`) or file signature. `process` preserves the source type and writes GPX.
+`parseTrack` dispatches by extension (`fit`) or file signature. `process` preserves the source type and writes GPX. With `detectPauses` it drops pause points before fixing and from the output, and reports `stats.pausePointsExcluded`.
+
+## `core/pause.js`
+
+```js
+export const INVALID_CADENCE = 255;
+export const INVALID_SPEED_METERS_PER_SECOND = 65.0;
+export function hasCadence(points: TrackPoint[]): boolean;
+export function isPause(point: TrackPoint): boolean;
+export function pauseMask(points: TrackPoint[]): boolean[];
+```
+
+Port `app/src/main/java/com/trackfix/app/core/PauseFilter.kt`. A point is a pause when the file contains cadence data and both speed and cadence are unusable there (missing, FIT invalid sentinels `65535`/`255`, or zero). The mask is all `false` when the file has no cadence data.
 
 ## `core/merge.js`
 

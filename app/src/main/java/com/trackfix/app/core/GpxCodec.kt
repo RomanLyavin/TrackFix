@@ -157,6 +157,29 @@ object GpxCodec {
     }
 
     /**
+     * Removes the marked points from the document and returns the file with
+     * the remaining points re-indexed, so [FixResult] arrays line up with
+     * `file.points` again. Empty track segments are removed too.
+     */
+    fun removePoints(file: GpxFile, drop: BooleanArray): GpxFile {
+        if (drop.none { it }) return file
+        val kept = ArrayList<GpxPoint>(file.points.size)
+        for (point in file.points) {
+            if (point.index in drop.indices && drop[point.index]) {
+                point.element.parentNode?.removeChild(point.element)
+            } else {
+                kept.add(point.copy(index = kept.size))
+            }
+        }
+        for (segment in allElements(file.document, "trkseg")) {
+            if (!hasElementChildren(segment)) {
+                segment.parentNode?.removeChild(segment)
+            }
+        }
+        return file.copy(points = kept)
+    }
+
+    /**
      * Inserts new points directly after their source point, inside the same
      * `<trkseg>`. Used only for long recording gaps where the route would
      * otherwise be drawn as a straight chord.

@@ -83,7 +83,8 @@ function collectMeta() {
     settings: {
       deviation: deviation ? deviation.value : null,
       fillElevation: checkbox('fill-elevation'),
-      followReference: checkbox('follow-reference')
+      followReference: checkbox('follow-reference'),
+      detectPauses: checkbox('detect-pauses')
     }
   };
 }

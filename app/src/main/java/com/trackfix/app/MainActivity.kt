@@ -138,6 +138,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvDeviationValue: TextView
     private lateinit var cbFillElevation: MaterialCheckBox
     private lateinit var cbFollowReference: MaterialCheckBox
+    private lateinit var cbDetectPauses: MaterialCheckBox
     private lateinit var tvVersionNote: TextView
     private lateinit var mergeFileList: LinearLayout
     private lateinit var tvMergeEmpty: TextView
@@ -224,6 +225,7 @@ class MainActivity : AppCompatActivity() {
         tvDeviationValue = findViewById(R.id.tvDeviationValue)
         cbFillElevation = findViewById(R.id.cbFillElevation)
         cbFollowReference = findViewById(R.id.cbFollowReference)
+        cbDetectPauses = findViewById(R.id.cbDetectPauses)
         tvVersionNote = findViewById(R.id.tvVersionNote)
         tvVersionNote.text = getString(R.string.version_note, currentVersionName())
         mergeFileList = findViewById(R.id.mergeFileList)
@@ -269,6 +271,7 @@ class MainActivity : AppCompatActivity() {
         updateDeviationLabel(sliderDeviation.value)
         cbFillElevation.setOnCheckedChangeListener { _, _ -> clearResult() }
         cbFollowReference.setOnCheckedChangeListener { _, _ -> clearResult() }
+        cbDetectPauses.setOnCheckedChangeListener { _, _ -> clearResult() }
 
         modeGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
@@ -318,6 +321,7 @@ class MainActivity : AppCompatActivity() {
             sliderDeviation.value = deviation.coerceIn(10f, 100f)
             cbFillElevation.isChecked = savedInstanceState.getBoolean(KEY_FILL_ELEVATION, true)
             cbFollowReference.isChecked = savedInstanceState.getBoolean(KEY_FOLLOW_REFERENCE, false)
+            cbDetectPauses.isChecked = savedInstanceState.getBoolean(KEY_DETECT_PAUSES, false)
             mode = savedInstanceState.getInt(KEY_MODE, Mode.FIX.ordinal).let { ordinal ->
                 Mode.values().getOrNull(ordinal) ?: Mode.FIX
             }
@@ -351,6 +355,7 @@ class MainActivity : AppCompatActivity() {
         outState.putFloat(KEY_DEVIATION, sliderDeviation.value)
         outState.putBoolean(KEY_FILL_ELEVATION, cbFillElevation.isChecked)
         outState.putBoolean(KEY_FOLLOW_REFERENCE, cbFollowReference.isChecked)
+        outState.putBoolean(KEY_DETECT_PAUSES, cbDetectPauses.isChecked)
         originalSelection?.let { outState.putString(KEY_ORIGINAL_URI, it.uri.toString()) }
         referenceSelection?.let { outState.putString(KEY_REFERENCE_URI, it.uri.toString()) }
         outState.putStringArrayList(
@@ -659,7 +664,8 @@ class MainActivity : AppCompatActivity() {
         val settings = FixSettings(
             maxDeviationMeters = sliderDeviation.value.toDouble(),
             fillMissingElevation = cbFillElevation.isChecked,
-            followReference = cbFollowReference.isChecked
+            followReference = cbFollowReference.isChecked,
+            detectPauses = cbDetectPauses.isChecked
         )
         executor.execute {
             try {
@@ -770,6 +776,9 @@ class MainActivity : AppCompatActivity() {
         }
         if (stats.filledElevations > 0) {
             lines.add(getString(R.string.summary_elevation, stats.filledElevations))
+        }
+        if (stats.pausePointsExcluded > 0) {
+            lines.add(getString(R.string.summary_pauses, stats.pausePointsExcluded))
         }
         if (stats.problemBlocks > 0) {
             lines.add(getString(R.string.summary_runs, stats.problemBlocks))
@@ -1073,7 +1082,8 @@ class MainActivity : AppCompatActivity() {
                 settings = mapOf(
                     "deviation" to sliderDeviation.value,
                     "fillElevation" to cbFillElevation.isChecked,
-                    "followReference" to cbFollowReference.isChecked
+                    "followReference" to cbFollowReference.isChecked,
+                    "detectPauses" to cbDetectPauses.isChecked
                 )
             )
             status.setText(R.string.bug_report_sending)
@@ -1524,6 +1534,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_DEVIATION = "deviation"
         private const val KEY_FILL_ELEVATION = "fill_elevation"
         private const val KEY_FOLLOW_REFERENCE = "follow_reference"
+        private const val KEY_DETECT_PAUSES = "detect_pauses"
         private const val KEY_ORIGINAL_URI = "original_uri"
         private const val KEY_REFERENCE_URI = "reference_uri"
         private const val KEY_MERGE_URIS = "merge_uris"
