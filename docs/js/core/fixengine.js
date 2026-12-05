@@ -95,6 +95,38 @@ function suggestedName(originalName, suffix) {
   return `${base || 'track'}${suffix}.gpx`;
 }
 
+// The watch keeps accumulating distance while paused, so the first point after
+// a pause would jump forward along the route and the track would cut the
+// corner. Subtract every pause run from the cumulative distance of the
+// following points. Only the calculation copy is changed; the output document
+// keeps its original values.
+function continuousSourceDistance(points, pause) {
+  const result = [];
+  let offset = 0;
+  let lastDistance = null;
+  let pendingPause = false;
+  for (let index = 0; index < points.length; index++) {
+    const point = points[index];
+    if (pause[index]) {
+      pendingPause = true;
+      continue;
+    }
+    const distance = point.distance;
+    if (distance == null || !Number.isFinite(distance)) {
+      pendingPause = false;
+      result.push(point);
+      continue;
+    }
+    if (pendingPause) {
+      if (lastDistance != null) offset += Math.max(0, distance - lastDistance);
+      pendingPause = false;
+    }
+    lastDistance = distance;
+    result.push(offset > 0 ? { ...point, distance: distance - offset } : point);
+  }
+  return result;
+}
+
 export function process(originalBytes, originalName, referenceBytes, referenceName, settings) {
   const original = parseTrack(originalBytes, originalName, { reference: false });
   const referenceFile = parseTrack(referenceBytes, referenceName, { reference: true });
@@ -110,22 +142,26 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
     throw new GpxException('reference has fewer than two valid points');
   }
 
-  const pause = settings && settings.detectPauses ? pauseMask(original.points) : [];
+  const sourcePoints = original.points;
+  const pause = settings && settings.detectPauses ? pauseMask(sourcePoints) : [];
   let pausePointsExcluded = 0;
   let pauseSecondsExcluded = 0;
   if (pause.length) {
-    pauseSecondsExcluded = pauseSeconds(original.points, pause);
+    pauseSecondsExcluded = pauseSeconds(sourcePoints, pause);
     const kept = [];
-    for (let index = 0; index < original.points.length; index++) {
+    for (let index = 0; index < sourcePoints.length; index++) {
       if (pause[index]) {
         pausePointsExcluded++;
         continue;
       }
-      const point = original.points[index];
+      const point = sourcePoints[index];
       point.index = kept.length;
       kept.push(point);
     }
     if (pausePointsExcluded > 0) original.points = kept;
+  }
+  if (pausePointsExcluded > 0) {
+    original.points = continuousSourceDistance(sourcePoints, pause);
   }
 
   const result = fixTrack(original.points, reference, settings || {});

@@ -69,6 +69,19 @@ class Pause20261205RegressionTest {
             tailDistance += Geo.distanceMeters(a.lat!!, a.lon!!, b.lat!!, b.lon!!)
         }
         assertTrue("tail distance $tailDistance m", tailDistance > 100.0)
+
+        // Across every pause the track continues where it stopped: the watch
+        // distance of the pause must not push it forward along the route.
+        for (index in 1 until output.points.size) {
+            val a = output.points[index - 1]
+            val b = output.points[index]
+            val first = a.time ?: continue
+            val second = b.time ?: continue
+            val seconds = java.time.Duration.between(first, second).seconds
+            if (seconds <= 20L) continue
+            val chord = Geo.distanceMeters(a.lat!!, a.lon!!, b.lat!!, b.lon!!)
+            assertTrue("chord $chord m across a ${seconds}s pause at $first", chord < 5.0)
+        }
     }
 
     @Test

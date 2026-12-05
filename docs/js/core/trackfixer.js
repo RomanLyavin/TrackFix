@@ -930,27 +930,21 @@ class TrackFixer {
 
     const singlePath = this.reference.paths.length === 1;
     const firstPath = singlePath ? this.reference.paths[0] : null;
-    // GPS loss can make the recorded distance much shorter than the real
-    // route, so the source distance must not be used as a lower bound. What
-    // matters is the distance after the fix: it has to stay close to the
-    // reference. The upper source bound still protects short repeated loops
-    // from being compressed into a single pass of the reference.
     const totalSource = sourcePrefix[n - 1] - sourcePrefix[0];
     const sourceIsTooLong = firstPath !== null &&
       firstPath.totalLength > 1.0 &&
       totalSource > firstPath.totalLength * 1.2;
-    const globalFirst = distanceAlignment !== null && firstPath !== null &&
-      !sourceIsTooLong &&
-      this.distanceAlignmentMatchesReference(
-        input, sourcePrefix, distanceAlignment, firstPath
-      );
 
-    // A closed reference describes the same physical loop at every phase, so
-    // minimising GPS distance can rotate the result away from the start line.
-    // Follow-reference mode must begin where the reference begins: keep the
-    // scale that maps the whole recording onto one lap and pin the phase.
-    const effectiveAlignment = globalFirst && firstPath.closed
-      ? new DistanceAlignment(0.0, distanceAlignment.scale, sourcePrefix[0])
+    // Follow-reference mode takes the route from the reference, so one
+    // recording is mapped onto exactly one pass of it. Fitting the phase and
+    // direction to GPS is wrong here: a sparse recording can fit a reversed or
+    // rotated mapping and then covers only part of the route. The bounded
+    // source prefix keeps the steps even along the route.
+    const alignmentPath = firstPath;
+    const globalFirst = distanceAlignment !== null && alignmentPath !== null &&
+      !sourceIsTooLong;
+    const effectiveAlignment = globalFirst
+      ? new DistanceAlignment(0.0, alignmentPath.totalLength / totalSource, sourcePrefix[0])
       : distanceAlignment;
 
     const s = new Array(n).fill(null);
@@ -979,31 +973,6 @@ class TrackFixer {
           if (s[index] !== null || s[index + 1] === null) continue;
           s[index] = s[index + 1] - (sourcePrefix[index + 1] - sourcePrefix[index]) * step;
           pathOf[index] = pathOf[index + 1];
-        }
-      }
-    }
-
-    // Follow-reference mode is meant to cover the whole reference, but a
-    // constant offset in the alignment (GPS bias, a lead-in at the start of
-    // the reference) shifts the mapped progress: the track starts a little
-    // into the reference and its end is clamped onto the last point, so the
-    // tail is lost. When the mapped span is a plausible full pass, normalise
-    // it onto [0, totalLength] exactly. Partial recordings (span under 90% of
-    // the reference) stay untouched.
-    if (globalFirst && singlePath && firstPath !== null && !firstPath.closed) {
-      let minS = Number.POSITIVE_INFINITY;
-      let maxS = Number.NEGATIVE_INFINITY;
-      for (let index = 0; index < n; index++) {
-        if (s[index] === null) continue;
-        minS = Math.min(minS, s[index]);
-        maxS = Math.max(maxS, s[index]);
-      }
-      const span = maxS - minS;
-      if (span > 1.0 && span >= firstPath.totalLength * 0.9) {
-        const factor = firstPath.totalLength / span;
-        for (let index = 0; index < n; index++) {
-          if (s[index] === null) continue;
-          s[index] = (s[index] - minS) * factor;
         }
       }
     }
@@ -1209,29 +1178,6 @@ class TrackFixer {
       );
     }
     return cost;
-  }
-
-  /**
-   * Checks the distance produced by a global alignment against the reference,
-   * not against the GPS-impaired source recording.
-   */
-  distanceAlignmentMatchesReference(input, sourcePrefix, alignment, path) {
-    let previous = null;
-    let distance = 0.0;
-    let count = 0;
-    for (let index = 0; index < input.length; index++) {
-      // Global alignment replaces every point, including the ones whose GPS
-      // fix was lost, so all intervals must be included in the preview.
-      const vertex = path.pointAt(alignment.progressAt(sourcePrefix[index]), path.closed);
-      if (!validCoordinate(vertex.lat, vertex.lon)) continue;
-      if (previous !== null) {
-        distance += Geo.distanceMeters(previous.lat, previous.lon, vertex.lat, vertex.lon);
-      }
-      previous = vertex;
-      count++;
-    }
-    if (count < 2 || !finite(distance)) return false;
-    return distance >= path.totalLength * 0.8 && distance <= path.totalLength * 1.2;
   }
 
   /**

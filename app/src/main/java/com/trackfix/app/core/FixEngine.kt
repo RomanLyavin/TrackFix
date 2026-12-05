@@ -1,5 +1,7 @@
 package com.trackfix.app.core
 
+import kotlin.math.max
+
 data class TrackInfo(
     val points: Int,
     val durationSeconds: Long?,
@@ -85,7 +87,11 @@ object FixEngine {
             original
         }
 
-        val points = source.trackPoints()
+        val points = if (pausePointsExcluded > 0) {
+            continuousSourceDistance(originalPoints, pauseMask)
+        } else {
+            source.trackPoints()
+        }
         val hasAnyCoordinate = points.any { it.hasCoordinates }
         val result = if (hasAnyCoordinate) {
             TrackFixer(reference, settings).fix(points)
@@ -120,6 +126,50 @@ object FixEngine {
 
     internal fun parseTrackFile(bytes: ByteArray, sourceName: String? = null): GpxFile {
         return parseTrack(bytes, reference = false, sourceName = sourceName)
+    }
+
+    /**
+     * The watch keeps accumulating distance while paused, so the first point
+     * after a pause would jump forward along the route and the track would cut
+     * the corner. Subtract every pause run from the cumulative distance of the
+     * following points. Only the calculation copy is changed; the output
+     * document keeps its original values.
+     */
+    private fun continuousSourceDistance(
+        points: List<TrackPoint>,
+        pauseMask: BooleanArray
+    ): List<TrackPoint> {
+        val result = ArrayList<TrackPoint>(points.size)
+        var offset = 0.0
+        var lastDistance: Double? = null
+        var pendingPause = false
+        for (index in points.indices) {
+            val point = points[index]
+            if (pauseMask.getOrElse(index) { false }) {
+                pendingPause = true
+                continue
+            }
+            val distance = point.cumulativeDistanceMeters
+            if (distance == null) {
+                pendingPause = false
+                result.add(point)
+                continue
+            }
+            if (pendingPause) {
+                val previous = lastDistance
+                if (previous != null) offset += max(0.0, distance - previous)
+                pendingPause = false
+            }
+            lastDistance = distance
+            result.add(
+                if (offset > 0.0) {
+                    point.copy(cumulativeDistanceMeters = distance - offset)
+                } else {
+                    point
+                }
+            )
+        }
+        return result
     }
 
     /**

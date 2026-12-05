@@ -603,21 +603,19 @@ class TrackFixer(
         val sourceIsTooLong = firstPath != null &&
             firstPath.totalLength > 1.0 &&
             totalSource > firstPath.totalLength * 1.2
-        val globalFirst = distanceAlignment != null && firstPath != null &&
-            !sourceIsTooLong &&
-            distanceAlignmentMatchesReference(
-                input, sourcePrefix, distanceAlignment!!, firstPath
-            )
 
-        // A closed reference describes the same physical loop at every phase,
-        // so minimising GPS distance can rotate the result away from the start
-        // line. Follow-reference mode must begin where the reference begins:
-        // keep the scale that maps the whole recording onto one lap and pin
-        // the phase to zero.
-        val effectiveAlignment = if (globalFirst && firstPath.closed) {
+        // Follow-reference mode takes the route from the reference, so one
+        // recording is mapped onto exactly one pass of it. Fitting the phase
+        // and direction to GPS is wrong here: a sparse recording can fit a
+        // reversed or rotated mapping and then covers only part of the route.
+        // The bounded source prefix keeps the steps even along the route.
+        val alignmentPath = firstPath
+        val globalFirst = distanceAlignment != null && alignmentPath != null &&
+            !sourceIsTooLong
+        val effectiveAlignment = if (globalFirst) {
             DistanceAlignment(
                 phase = 0.0,
-                scale = distanceAlignment!!.scale,
+                scale = alignmentPath!!.totalLength / totalSource,
                 firstDistance = sourcePrefix.first()
             )
         } else {
@@ -651,31 +649,6 @@ class TrackFixer(
                     if (s[index] != null || s[index + 1] == null) continue
                     s[index] = s[index + 1]!! - (sourcePrefix[index + 1] - sourcePrefix[index]) * step
                     pathOf[index] = pathOf[index + 1]
-                }
-            }
-        }
-
-        // Follow-reference mode is meant to cover the whole reference, but a
-        // constant offset in the alignment (GPS bias, a lead-in at the start
-        // of the reference) shifts the mapped progress: the track starts a
-        // little into the reference and its end is clamped onto the last
-        // point, so the tail is lost. When the mapped span is a plausible
-        // full pass, normalise it onto [0, totalLength] exactly. Partial
-        // recordings (span under 90% of the reference) stay untouched.
-        if (singlePath && firstPath != null && globalFirst && !firstPath.closed) {
-            var minS = Double.POSITIVE_INFINITY
-            var maxS = Double.NEGATIVE_INFINITY
-            for (index in 0 until n) {
-                val value = s[index] ?: continue
-                minS = min(minS, value)
-                maxS = max(maxS, value)
-            }
-            val span = maxS - minS
-            if (span > 1.0 && span >= firstPath.totalLength * 0.9) {
-                val factor = firstPath.totalLength / span
-                for (index in 0 until n) {
-                    val value = s[index] ?: continue
-                    s[index] = (value - minS) * factor
                 }
             }
         }
@@ -926,33 +899,6 @@ class TrackFixer(
             )
         }
         return cost
-    }
-
-    /**
-     * Checks the distance produced by a global alignment against the reference,
-     * not against the GPS-impaired source recording.
-     */
-    private fun distanceAlignmentMatchesReference(
-        input: List<TrackPoint>,
-        sourcePrefix: DoubleArray,
-        alignment: DistanceAlignment,
-        path: RefPath
-    ): Boolean {
-        var previous: RefVertex? = null
-        var distance = 0.0
-        var count = 0
-        for (index in input.indices) {
-            // Global alignment replaces every point, including the ones whose
-            // GPS fix was lost, so all intervals must be included in the preview.
-            val vertex = path.pointAt(alignment.progressAt(sourcePrefix[index]), wrap = path.closed)
-            previous?.let {
-                distance += Geo.distanceMeters(it.lat, it.lon, vertex.lat, vertex.lon)
-            }
-            previous = vertex
-            count++
-        }
-        if (count < 2 || !distance.isFinite()) return false
-        return distance >= path.totalLength * 0.8 && distance <= path.totalLength * 1.2
     }
 
     /**
