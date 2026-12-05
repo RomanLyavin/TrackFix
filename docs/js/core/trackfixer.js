@@ -983,6 +983,31 @@ class TrackFixer {
       }
     }
 
+    // Follow-reference mode is meant to cover the whole reference, but a
+    // constant offset in the alignment (GPS bias, a lead-in at the start of
+    // the reference) shifts the mapped progress: the track starts a little
+    // into the reference and its end is clamped onto the last point, so the
+    // tail is lost. When the mapped span is a plausible full pass, normalise
+    // it onto [0, totalLength] exactly. Partial recordings (span under 90% of
+    // the reference) stay untouched.
+    if (globalFirst && singlePath && firstPath !== null && !firstPath.closed) {
+      let minS = Number.POSITIVE_INFINITY;
+      let maxS = Number.NEGATIVE_INFINITY;
+      for (let index = 0; index < n; index++) {
+        if (s[index] === null) continue;
+        minS = Math.min(minS, s[index]);
+        maxS = Math.max(maxS, s[index]);
+      }
+      const span = maxS - minS;
+      if (span > 1.0 && span >= firstPath.totalLength * 0.9) {
+        const factor = firstPath.totalLength / span;
+        for (let index = 0; index < n; index++) {
+          if (s[index] === null) continue;
+          s[index] = (s[index] - minS) * factor;
+        }
+      }
+    }
+
     for (let index = 0; index < n; index++) {
       let position = s[index];
       let pathIndex = pathOf[index];

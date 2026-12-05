@@ -113,19 +113,19 @@ ProcessResult = {
 };
 ```
 
-`parseTrack` dispatches by extension (`fit`) or file signature. `process` preserves the source type and writes GPX. With `detectPauses` it drops pause points before fixing and from the output, and reports `stats.pausePointsExcluded`.
+`parseTrack` dispatches by extension (`fit`) or file signature. `process` preserves the source type and writes GPX. With `detectPauses` it drops pause points before fixing and from the output, and reports `stats.pausePointsExcluded` and `stats.pauseSecondsExcluded`.
 
 ## `core/pause.js`
 
 ```js
 export const INVALID_CADENCE = 255;
-export const INVALID_SPEED_METERS_PER_SECOND = 65.0;
 export function hasCadence(points: TrackPoint[]): boolean;
 export function isPause(point: TrackPoint): boolean;
 export function pauseMask(points: TrackPoint[]): boolean[];
+export function pauseSeconds(points: TrackPoint[], mask: boolean[]): number;
 ```
 
-Port `app/src/main/java/com/trackfix/app/core/PauseFilter.kt`. A point is a pause when the file contains cadence data and both speed and cadence are unusable there (missing, FIT invalid sentinels `65535`/`255`, or zero). The mask is all `false` when the file has no cadence data.
+Port `app/src/main/java/com/trackfix/app/core/PauseFilter.kt`. A point is a pause when the file contains cadence data and its cadence is unusable (missing, FIT invalid sentinel `255`, or zero); a stale speed value does not prevent a pause. Only runs between the first and the last valid cadence reading are pauses, so a missing sensor at the start or end does not cut the track. The mask is all `false` when the file has no cadence data. `pauseSeconds` sums the intervals that touch a pause point.
 
 ## `core/merge.js`
 

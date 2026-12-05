@@ -65,7 +65,8 @@ data class FixStats(
     val trailingFixed: Int = 0,
     val reconstructedCoordinates: Int = 0,
     val insertedPoints: Int = 0,
-    val pausePointsExcluded: Int = 0
+    val pausePointsExcluded: Int = 0,
+    val pauseSecondsExcluded: Long = 0
 )
 
 /**
@@ -650,6 +651,31 @@ class TrackFixer(
                     if (s[index] != null || s[index + 1] == null) continue
                     s[index] = s[index + 1]!! - (sourcePrefix[index + 1] - sourcePrefix[index]) * step
                     pathOf[index] = pathOf[index + 1]
+                }
+            }
+        }
+
+        // Follow-reference mode is meant to cover the whole reference, but a
+        // constant offset in the alignment (GPS bias, a lead-in at the start
+        // of the reference) shifts the mapped progress: the track starts a
+        // little into the reference and its end is clamped onto the last
+        // point, so the tail is lost. When the mapped span is a plausible
+        // full pass, normalise it onto [0, totalLength] exactly. Partial
+        // recordings (span under 90% of the reference) stay untouched.
+        if (singlePath && firstPath != null && globalFirst && !firstPath.closed) {
+            var minS = Double.POSITIVE_INFINITY
+            var maxS = Double.NEGATIVE_INFINITY
+            for (index in 0 until n) {
+                val value = s[index] ?: continue
+                minS = min(minS, value)
+                maxS = max(maxS, value)
+            }
+            val span = maxS - minS
+            if (span > 1.0 && span >= firstPath.totalLength * 0.9) {
+                val factor = firstPath.totalLength / span
+                for (index in 0 until n) {
+                    val value = s[index] ?: continue
+                    s[index] = (value - minS) * factor
                 }
             }
         }

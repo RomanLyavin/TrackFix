@@ -1,10 +1,11 @@
 // Pause detection: a point is a pause only when the file has cadence data and
-// both speed and cadence are unusable there. Pause points are dropped from the
-// calculations and from the output.
+// the cadence at that point is unusable. Pause points are dropped from the
+// calculations and from the output; intervals touching them are counted as
+// pause time.
 import assert from 'node:assert/strict';
 
 import { parseTrack, process as processTrack } from '../js/core/fixengine.js';
-import { hasCadence, pauseMask } from '../js/core/pause.js';
+import { hasCadence, pauseMask, pauseSeconds } from '../js/core/pause.js';
 import { installDomShim } from './dom-shim.mjs';
 
 installDomShim();
@@ -32,7 +33,9 @@ const mixed = [
   point(4, 3.0, 255),
   point(5, null, 85)
 ];
-assert.deepEqual(pauseMask(mixed), [false, true, true, true, false, false]);
+const mixedMask = pauseMask(mixed);
+assert.deepEqual(mixedMask, [false, true, true, true, true, false]);
+assert.equal(pauseSeconds(mixed, mixedMask), 5);
 
 const gpx = (body) => `<?xml version="1.0" encoding="UTF-8"?>
 <gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1">
@@ -65,7 +68,9 @@ const withoutPauses = processTrack(
 );
 
 assert.equal(withPauses.stats.pausePointsExcluded, 1);
+assert.equal(withPauses.stats.pauseSecondsExcluded, 10);
 assert.equal(withoutPauses.stats.pausePointsExcluded, 0);
+assert.equal(withoutPauses.stats.pauseSecondsExcluded, 0);
 
 const kept = parseTrack(new TextEncoder().encode(withPauses.outputText), 'output.gpx');
 assert.equal(kept.points.length, 2);

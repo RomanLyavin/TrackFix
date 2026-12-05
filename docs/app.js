@@ -1,6 +1,6 @@
 import { WEB_VERSION } from './version.js';
 import { bindBugReport } from './js/bug-report.js';
-import { formatDistance, previewInfoText } from './js/preview-meta.js';
+import { formatDistance, formatDuration, previewInfoText } from './js/preview-meta.js';
 import { compareTracks, renderTrackPreview } from './js/preview.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -100,7 +100,7 @@ function setPreview(canvas, layers, options = {}) {
   if (box) box.hidden = false;
   if (pair) pair.hidden = false;
   previews.set(canvas, () => ({ layers, options }));
-  if (options.points) setPreviewMeta(canvas, options.points);
+  if (options.points) setPreviewMeta(canvas, options.points, options.note);
   drawPreview(canvas);
 }
 
@@ -121,7 +121,7 @@ function hidePreviewPair(id) {
   $$('canvas', pair).forEach((canvas) => previews.delete(canvas));
 }
 
-function showPreviewPair(id, before, after) {
+function showPreviewPair(id, before, after, afterNote = '') {
   const pair = $(`#${id}`);
   if (!pair || (!before.length && !after.length)) {
     hidePreviewPair(id);
@@ -134,7 +134,7 @@ function showPreviewPair(id, before, after) {
   ], { points: before });
   setPreview(canvases[1], [
     { points: after, highlight: comparison.afterChanged, colorVar: '--preview-after', markers: true }
-  ], { points: after });
+  ], { points: after, note: afterNote });
 }
 
 function showSinglePreview(id, points) {
@@ -258,11 +258,12 @@ function readBytes(file) {
   return file.arrayBuffer().then((buffer) => new Uint8Array(buffer));
 }
 
-function setPreviewMeta(canvas, points) {
+function setPreviewMeta(canvas, points, note = '') {
   const root = canvas && canvas.closest('.track-preview, .preview-panel');
   const meta = root && root.querySelector('.preview-meta');
   if (!meta) return;
-  meta.textContent = previewInfoText(points);
+  const text = previewInfoText(points);
+  meta.textContent = text && note ? `${text} \u00b7 ${note}` : text;
   meta.hidden = !meta.textContent;
 }
 
@@ -587,7 +588,10 @@ function bindFix() {
         cards.push(['Заполнено высот', `${stats.filledElevations}`]);
       }
       if (stats.pausePointsExcluded > 0) {
-        cards.push(['Исключено точек паузы', `${stats.pausePointsExcluded}`]);
+        cards.push([
+          'Исключено точек паузы',
+          `${stats.pausePointsExcluded} (${formatDuration(Number(stats.pauseSecondsExcluded) || 0)})`
+        ]);
       }
       if (stats.problemBlocks > 0) {
         cards.push(['Проблемных участков', `${stats.problemBlocks}`]);
@@ -627,7 +631,20 @@ function bindFix() {
       void Promise.all([
         previewPointsFromFile(original, false),
         previewPointsFromText(state.fix.output, state.fix.name)
-      ]).then(([before, after]) => showPreviewPair('fix-preview', before, after))
+      ]).then(([before, after]) => {
+        const pauseSeconds = Number(stats.pauseSecondsExcluded) || 0;
+        let note = '';
+        if (pauseSeconds > 0 && after.length) {
+          const times = after
+            .map((point) => point.timeMs)
+            .filter((time) => Number.isFinite(time));
+          if (times.length) {
+            const elapsed = Math.floor((times[times.length - 1] - times[0]) / 1000);
+            note = `без пауз ${formatDuration(Math.max(0, elapsed - pauseSeconds))}`;
+          }
+        }
+        showPreviewPair('fix-preview', before, after, note);
+      })
         .catch(() => hidePreviewPair('fix-preview'));
       toast('Трек исправлен');
     } catch (error) {

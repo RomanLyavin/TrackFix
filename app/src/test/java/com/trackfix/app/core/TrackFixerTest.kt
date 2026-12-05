@@ -410,6 +410,35 @@ class TrackFixerTest {
     }
 
     @Test
+    fun followReferenceCoversTheWholeRouteWhenTheAlignmentIsShifted() {
+        // The reference runs 1000 m. The recorded GPS fixes sit 50 m ahead of
+        // the true route position (a typical GPS bias), so the distance
+        // alignment maps the recording onto [50, 1050] rather than [0, 1000].
+        // Follow-reference must still start at the reference start and finish
+        // at its end instead of losing the first part or clamping the tail.
+        val reference = reference()
+        val input = (0..100).map { index ->
+            val shifted = index * 10.0 + 50.0
+            TrackPoint(
+                lat = if (index in 30..70) startLat + shifted / 111_320.0 else null,
+                lon = if (index in 30..70) startLon else null,
+                ele = 20.0,
+                time = start.plusSeconds(index * 5L),
+                speedMetersPerSecond = 2.0
+            )
+        }.toMutableList()
+
+        val result = TrackFixer(
+            reference,
+            FixSettings(30.0, fillMissingElevation = false, followReference = true)
+        ).fix(input)
+
+        assertTrue("first point ${result.lat.first()}", abs(result.lat.first()!! - startLat) < 1e-6)
+        val expectedEnd = startLat + 100 * latStep
+        assertTrue("last point ${result.lat.last()}", abs(result.lat.last()!! - expectedEnd) < 1e-6)
+    }
+
+    @Test
     fun followReferenceStaysOnTheCorrectLapOfARepeatedLoop() {
         val input = loopTrack()
         for (index in 20..70) {

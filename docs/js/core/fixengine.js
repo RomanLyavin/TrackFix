@@ -4,7 +4,7 @@
 import { Geo } from './geo.js';
 import { GpxException, applyFixes, parseGpx, referencePaths, serializeGpx } from './gpx.js';
 import { parseFit, fitToGpx } from './fit.js';
-import { pauseMask } from './pause.js';
+import { pauseMask, pauseSeconds } from './pause.js';
 import { ReferencePath } from './reference.js';
 import { fixTrack } from './trackfixer.js';
 
@@ -112,7 +112,9 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
 
   const pause = settings && settings.detectPauses ? pauseMask(original.points) : [];
   let pausePointsExcluded = 0;
+  let pauseSecondsExcluded = 0;
   if (pause.length) {
+    pauseSecondsExcluded = pauseSeconds(original.points, pause);
     const kept = [];
     for (let index = 0; index < original.points.length; index++) {
       if (pause[index]) {
@@ -135,7 +137,7 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
   return {
     outputText,
     suggestedName: suggestedName(originalName, '_fixed'),
-    stats: { ...result.stats, pausePointsExcluded },
+    stats: { ...result.stats, pausePointsExcluded, pauseSecondsExcluded },
     warnings: result.warnings,
     referenceLengthMeters: reference.totalLength
   };

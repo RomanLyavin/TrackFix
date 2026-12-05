@@ -74,6 +74,11 @@ object FixEngine {
             BooleanArray(0)
         }
         val pausePointsExcluded = pauseMask.count { it }
+        val pauseSecondsExcluded = if (pausePointsExcluded > 0) {
+            PauseFilter.pauseSeconds(originalPoints, pauseMask)
+        } else {
+            0L
+        }
         val source = if (pausePointsExcluded > 0) {
             GpxCodec.removePoints(original, pauseMask)
         } else {
@@ -104,7 +109,10 @@ object FixEngine {
         return ProcessResult(
             outputBytes = output,
             suggestedName = name,
-            stats = result.stats.copy(pausePointsExcluded = pausePointsExcluded),
+            stats = result.stats.copy(
+                pausePointsExcluded = pausePointsExcluded,
+                pauseSecondsExcluded = pauseSecondsExcluded
+            ),
             warnings = result.warnings,
             referenceLengthMeters = reference.totalLength
         )

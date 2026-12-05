@@ -26,7 +26,7 @@ class PauseFilterTest {
     @Test
     fun fileWithoutCadenceNeverHasPauses() {
         val points = listOf(
-            point(0, speed = PauseFilter.INVALID_SPEED_METERS_PER_SECOND),
+            point(0, speed = 65.535),
             point(1, speed = null),
             point(2, speed = 0.0)
         )
@@ -35,19 +35,22 @@ class PauseFilterTest {
     }
 
     @Test
-    fun pauseNeedsBothSpeedAndCadenceToBeUnusable() {
+    fun pauseIsDecidedByCadenceWhenTheFileHasCadence() {
         val points = listOf(
             point(0, speed = 3.0, cadence = 85),
             point(1, speed = null, cadence = 255),
-            point(2, speed = PauseFilter.INVALID_SPEED_METERS_PER_SECOND, cadence = null),
+            point(2, speed = 65.535, cadence = null),
             point(3, speed = 0.0, cadence = 0),
             point(4, speed = 3.0, cadence = 255),
             point(5, speed = null, cadence = 85)
         )
+        val mask = PauseFilter.pauseMask(points)
         assertEquals(
-            listOf(false, true, true, true, false, false),
-            PauseFilter.pauseMask(points).toList()
+            listOf(false, true, true, true, true, false),
+            mask.toList()
         )
+        // Intervals that touch a pause point: 0-1, 1-2, 2-3, 3-4, 4-5.
+        assertEquals(5L, PauseFilter.pauseSeconds(points, mask))
     }
 
     @Test

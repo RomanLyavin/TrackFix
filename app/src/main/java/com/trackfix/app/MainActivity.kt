@@ -778,7 +778,13 @@ class MainActivity : AppCompatActivity() {
             lines.add(getString(R.string.summary_elevation, stats.filledElevations))
         }
         if (stats.pausePointsExcluded > 0) {
-            lines.add(getString(R.string.summary_pauses, stats.pausePointsExcluded))
+            lines.add(
+                getString(
+                    R.string.summary_pauses,
+                    stats.pausePointsExcluded,
+                    Geo.formatDuration(stats.pauseSecondsExcluded)
+                )
+            )
         }
         if (stats.problemBlocks > 0) {
             lines.add(getString(R.string.summary_runs, stats.problemBlocks))
