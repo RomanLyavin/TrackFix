@@ -605,17 +605,18 @@ class TrackFixer(
             totalSource > firstPath.totalLength * 1.2
 
         // Follow-reference mode takes the route from the reference, so one
-        // recording is mapped onto exactly one pass of it. Fitting the phase
-        // and direction to GPS is wrong here: a sparse recording can fit a
-        // reversed or rotated mapping and then covers only part of the route.
-        // The bounded source prefix keeps the steps even along the route.
+        // recording is mapped onto exactly one pass of it: from the start of
+        // the reference to its end, in the reference direction. Fitting the
+        // phase and direction to the (possibly sparse) GPS fixes is wrong here:
+        // a sparse recording can fit a reversed or rotated mapping and then
+        // covers only part of the route.
         val alignmentPath = firstPath
         val globalFirst = distanceAlignment != null && alignmentPath != null &&
             !sourceIsTooLong
-        val effectiveAlignment = if (globalFirst) {
+        val effectiveAlignment = if (globalFirst && alignmentPath != null) {
             DistanceAlignment(
                 phase = 0.0,
-                scale = alignmentPath!!.totalLength / totalSource,
+                scale = alignmentPath.totalLength / totalSource,
                 firstDistance = sourcePrefix.first()
             )
         } else {

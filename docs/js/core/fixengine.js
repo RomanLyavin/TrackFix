@@ -105,6 +105,11 @@ function continuousSourceDistance(points, pause) {
   let offset = 0;
   let lastDistance = null;
   let pendingPause = false;
+  const push = (point, distance) => {
+    const next = { ...point, index: result.length };
+    if (distance != null) next.distance = distance;
+    result.push(next);
+  };
   for (let index = 0; index < points.length; index++) {
     const point = points[index];
     if (pause[index]) {
@@ -114,7 +119,7 @@ function continuousSourceDistance(points, pause) {
     const distance = point.distance;
     if (distance == null || !Number.isFinite(distance)) {
       pendingPause = false;
-      result.push(point);
+      push(point, null);
       continue;
     }
     if (pendingPause) {
@@ -122,7 +127,7 @@ function continuousSourceDistance(points, pause) {
       pendingPause = false;
     }
     lastDistance = distance;
-    result.push(offset > 0 ? { ...point, distance: distance - offset } : point);
+    push(point, offset > 0 ? distance - offset : distance);
   }
   return result;
 }
@@ -148,20 +153,10 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
   let pauseSecondsExcluded = 0;
   if (pause.length) {
     pauseSecondsExcluded = pauseSeconds(sourcePoints, pause);
-    const kept = [];
     for (let index = 0; index < sourcePoints.length; index++) {
-      if (pause[index]) {
-        pausePointsExcluded++;
-        continue;
-      }
-      const point = sourcePoints[index];
-      point.index = kept.length;
-      kept.push(point);
+      if (pause[index]) pausePointsExcluded++;
     }
-    if (pausePointsExcluded > 0) original.points = kept;
-  }
-  if (pausePointsExcluded > 0) {
-    original.points = continuousSourceDistance(sourcePoints, pause);
+    if (pausePointsExcluded > 0) original.points = continuousSourceDistance(sourcePoints, pause);
   }
 
   const result = fixTrack(original.points, reference, settings || {});

@@ -936,14 +936,15 @@ class TrackFixer {
       totalSource > firstPath.totalLength * 1.2;
 
     // Follow-reference mode takes the route from the reference, so one
-    // recording is mapped onto exactly one pass of it. Fitting the phase and
-    // direction to GPS is wrong here: a sparse recording can fit a reversed or
-    // rotated mapping and then covers only part of the route. The bounded
-    // source prefix keeps the steps even along the route.
+    // recording is mapped onto exactly one pass of it: from the start of
+    // the reference to its end, in the reference direction. Fitting the
+    // phase and direction to the (possibly sparse) GPS fixes is wrong here:
+    // a sparse recording can fit a reversed or rotated mapping and then
+    // covers only part of the route.
     const alignmentPath = firstPath;
     const globalFirst = distanceAlignment !== null && alignmentPath !== null &&
       !sourceIsTooLong;
-    const effectiveAlignment = globalFirst
+    const effectiveAlignment = globalFirst && alignmentPath
       ? new DistanceAlignment(0.0, alignmentPath.totalLength / totalSource, sourcePrefix[0])
       : distanceAlignment;
 
