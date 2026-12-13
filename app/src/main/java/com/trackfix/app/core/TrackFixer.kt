@@ -138,7 +138,9 @@ private data class DistanceAlignment(
 
 class TrackFixer(
     private val reference: ReferencePath,
-    private val settings: FixSettings
+    private val settings: FixSettings,
+    private val activityType: String? = null,
+    private val speedLimitMetersPerSecond: Double? = null
 ) {
     /**
      * Follow-reference mode cannot insert points, so a long unrecorded interval
@@ -166,6 +168,7 @@ class TrackFixer(
         val ele = Array<Double?>(n) { input[it].ele }
         val coordinateChanged = BooleanArray(n)
         val elevationFilled = BooleanArray(n)
+        val speedReverted = BooleanArray(n)
         val warnings = mutableSetOf<FixWarning>()
 
         if (n == 0) {
@@ -231,6 +234,19 @@ class TrackFixer(
             boundedPrefixMeters(sourcePrefix, referenceLengthForMapping)
         } else {
             sourcePrefix
+        }
+        val sourceLength = sourcePrefix.last() - sourcePrefix.first()
+        // The distance alignment is only meaningful when the recording covers
+        // roughly the same route length as the reference. A clean track that
+        // deliberately covers just a part of the reference (or several times
+        // its length) would otherwise have every point flagged as a branch
+        // mismatch and rewritten.
+        val sourceToReferenceRatio = if (reference.paths.size == 1 &&
+            reference.paths[0].totalLength > 1.0
+        ) {
+            sourceLength / reference.paths[0].totalLength
+        } else {
+            0.0
         }
         val distanceAlignment = if (reference.paths.size == 1) {
             computeDistanceAlignment(input, valid, followPrefix, reference.paths[0])
@@ -336,12 +352,6 @@ class TrackFixer(
         // it belongs to another branch. Such a point is not "far" in metres,
         // but keeping it would tear the track apart. Real detours farther than
         // the deviation threshold are deliberately left alone.
-        val sourceLength = sourcePrefix.last() - sourcePrefix.first()
-        val sourceToReferenceRatio = if (reference.paths[0].totalLength > 1.0) {
-            sourceLength / reference.paths[0].totalLength
-        } else {
-            0.0
-        }
         // The distance alignment is only meaningful when the recording covers
         // roughly the same route length as the reference. A clean track that
         // deliberately covers just a part of the reference (or several times
@@ -487,6 +497,19 @@ class TrackFixer(
             }
         }
 
+        // A repair must not introduce a sprint that the activity cannot
+        // contain. The reported "rounded lap" defect came from a long GPS gap
+        // where every missing point was placed at one spot: the track looked
+        // plausible locally, but its boundary jumps were 200-340 km/h. Revert
+        // only the changed points that create such an interval, leaving every
+        // correctly recorded point untouched.
+        val maxPlausibleSpeed = speedLimitMetersPerSecond?.takeIf { it > 0.0 }
+            ?: SpeedLimit.maxMetersPerSecond(input, activityType)
+        revertImplausibleSpeeds(
+            input, lat, lon, ele, coordinateChanged, elevationFilled,
+            speedReverted, maxPlausibleSpeed
+        )
+
         // Count and validate results.
         var fixedCoordinates = 0
         var missingCoordinates = 0
@@ -515,7 +538,7 @@ class TrackFixer(
                     unresolvedFlags[index] = true
                 }
             }
-            if (unresolvedFlags[index]) unresolved++
+            if (unresolvedFlags[index] && !speedReverted[index]) unresolved++
         }
 
         val maxDeviationBefore = deviation.filter { it.isFinite() }.maxOrNull() ?: 0.0
@@ -1880,6 +1903,112 @@ class TrackFixer(
             ele[index] = vertex.ele
             elevationFilled[index] = true
         }
+    }
+
+    /**
+     * Reverts repaired points while they create an interval faster than
+     * [maxSpeed]. Only points whose coordinates were changed are candidates;
+     * a correct original point is never moved. When a long GPS gap is filled
+     * at one spot, this peels the block back from both ends until the chord
+     * across the gap is the only connection left, which is a recording gap
+     * rather than a false sprint.
+     */
+    private fun revertImplausibleSpeeds(
+        input: List<TrackPoint>,
+        lat: Array<Double?>,
+        lon: Array<Double?>,
+        ele: Array<Double?>,
+        coordinateChanged: BooleanArray,
+        elevationFilled: BooleanArray,
+        speedReverted: BooleanArray,
+        maxSpeed: Double
+    ): Int {
+        if (maxSpeed <= 0.0 || input.size < 2) return 0
+        val validIndices = ArrayList<Int>(input.size)
+        for (index in input.indices) {
+            if (Geo.isValidCoordinate(lat[index], lon[index])) validIndices.add(index)
+        }
+
+        var reverted = 0
+        var cursor = 1
+        while (cursor < validIndices.size) {
+            val first = validIndices[cursor - 1]
+            val second = validIndices[cursor]
+            val seconds = secondsBetween(input[first].time, input[second].time)
+            val distance = if (seconds != null && seconds > 0.0) {
+                Geo.distanceMeters(lat[first]!!, lon[first]!!, lat[second]!!, lon[second]!!)
+            } else {
+                null
+            }
+            val outputSpeed = if (distance != null && seconds != null) distance / seconds else null
+            // If the original interval was already this fast, the repair is
+            // not the cause. Keep it when it made the recording no worse.
+            val originalSpeed = if (input[first].hasCoordinates && input[second].hasCoordinates) {
+                val originalSeconds = secondsBetween(input[first].time, input[second].time)
+                if (originalSeconds != null && originalSeconds > 0.0) {
+                    Geo.distanceMeters(
+                        input[first].lat!!, input[first].lon!!,
+                        input[second].lat!!, input[second].lon!!
+                    ) / originalSeconds
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            val worseThanOriginal = outputSpeed != null &&
+                (originalSpeed == null || outputSpeed > originalSpeed + 0.5)
+            val tooFast = outputSpeed != null && outputSpeed > maxSpeed && worseThanOriginal
+            if (!tooFast) {
+                cursor++
+                continue
+            }
+
+            var revertedAny = false
+            if (coordinateChanged[second]) {
+                revertPoint(second, input, lat, lon, ele, coordinateChanged, elevationFilled)
+                speedReverted[second] = true
+                reverted++
+                revertedAny = true
+            }
+            if (coordinateChanged[first]) {
+                revertPoint(first, input, lat, lon, ele, coordinateChanged, elevationFilled)
+                speedReverted[first] = true
+                reverted++
+                revertedAny = true
+            }
+            if (!revertedAny) {
+                // Both ends are original data. The recording itself is fast
+                // here, and the repair must not touch it.
+                cursor++
+                continue
+            }
+
+            validIndices.clear()
+            for (index in input.indices) {
+                if (Geo.isValidCoordinate(lat[index], lon[index])) validIndices.add(index)
+            }
+            // Only the intervals next to the reverted points changed. Restart
+            // there instead of rescanning the whole track after every point.
+            cursor = max(1, cursor - 1)
+        }
+        return reverted
+    }
+
+    private fun revertPoint(
+        index: Int,
+        input: List<TrackPoint>,
+        lat: Array<Double?>,
+        lon: Array<Double?>,
+        ele: Array<Double?>,
+        coordinateChanged: BooleanArray,
+        elevationFilled: BooleanArray
+    ) {
+        lat[index] = input[index].lat
+        lon[index] = input[index].lon
+        ele[index] = input[index].ele
+        coordinateChanged[index] = false
+        elevationFilled[index] = false
     }
 
     private fun secondsBetween(first: Instant?, second: Instant?): Double? {

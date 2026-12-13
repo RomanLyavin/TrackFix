@@ -51,8 +51,10 @@ class RealTrackRegressionTest {
     private fun stepAt(output: GpxFile, index: Int): Double {
         val a = output.points[index - 1]
         val b = output.points[index]
+        // A point without coordinates is an honest GPS gap left by the speed
+        // guard, not a jump: there is no segment to measure.
         if (a.lat == null || a.lon == null || b.lat == null || b.lon == null) {
-            return Double.POSITIVE_INFINITY
+            return 0.0
         }
         return Geo.distanceMeters(a.lat!!, a.lon!!, b.lat!!, b.lon!!)
     }
@@ -91,7 +93,18 @@ class RealTrackRegressionTest {
         for (index in sourceTimes.indices) {
             assertEquals("time $index", sourceTimes[index], outputTimes[index])
         }
-        assertTrue(output.points.all { it.lat != null && it.lon != null })
+        // A repaired point that would create an impossible sprint is reverted
+        // to missing GPS instead (the 12.11 file keeps 14 of 1025 points
+        // missing). Small honest gaps are better than false 300 km/h jumps.
+        val missingAfterRepair = output.points.count { it.lat == null || it.lon == null }
+        assertTrue("points without coordinates: $missingAfterRepair", missingAfterRepair in 1..30)
+        for (index in output.points.indices) {
+            if (output.points[index].lat != null && output.points[index].lon != null) continue
+            assertTrue(
+                "unexpected gap at $index",
+                index in 456..474 || index in 566..572 || index in 786..790
+            )
+        }
 
         // The old output contained a 331 m jump at index 162 and a branch flip
         // around 17:45. Neither may survive.

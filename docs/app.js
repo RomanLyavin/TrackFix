@@ -295,6 +295,21 @@ function makeCard(label, value) {
   return card;
 }
 
+function qualityValue(report) {
+  if (!report) return '—';
+  if (report.isClean) return 'чисто';
+  return `${report.totalRuns} (${formatDistance(report.totalMeters)}, ${formatDuration(report.totalSeconds)})`;
+}
+
+function qualityBreakdown(report) {
+  return [
+    report.gaps.runs,
+    report.spikes.runs,
+    report.pauses.runs,
+    report.noGps.runs
+  ].join(' / ');
+}
+
 function showCards(target, cards, { warnings = [], note = null } = {}) {
   target.hidden = false;
   target.replaceChildren();
@@ -610,6 +625,24 @@ function bindFix() {
           'Дистанция',
           `${formatDistance(stats.distanceBefore)} → ${formatDistance(stats.distanceAfter)}`
         ]);
+      }
+      if (result.qualityBefore && result.qualityAfter) {
+        cards.push([
+          'Качество трека',
+          `${qualityValue(result.qualityBefore)} → ${qualityValue(result.qualityAfter)}`
+        ]);
+        if (!result.qualityBefore.isClean) {
+          cards.push([
+            'До: разрывы / выбросы / паузы / без GPS',
+            qualityBreakdown(result.qualityBefore)
+          ]);
+        }
+        if (!result.qualityAfter.isClean) {
+          cards.push([
+            'После: разрывы / выбросы / паузы / без GPS',
+            qualityBreakdown(result.qualityAfter)
+          ]);
+        }
       }
       if (stats.maxDeviationBefore > 0) {
         cards.push([

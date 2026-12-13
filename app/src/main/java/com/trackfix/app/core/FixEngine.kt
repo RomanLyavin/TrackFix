@@ -19,7 +19,9 @@ data class ProcessResult(
     val suggestedName: String,
     val stats: FixStats,
     val warnings: Set<FixWarning>,
-    val referenceLengthMeters: Double
+    val referenceLengthMeters: Double,
+    val qualityBefore: TrackQualityReport = TrackQualityReport(),
+    val qualityAfter: TrackQualityReport = TrackQualityReport()
 )
 
 object FixEngine {
@@ -92,9 +94,18 @@ object FixEngine {
         } else {
             source.trackPoints()
         }
+        // The workout average is taken from the original recording and is
+        // shared by the repair guard and both quality reports. Recomputing it
+        // on the repaired track would lower the limit as GPS gaps are restored
+        // to "missing", and the same track would be judged by two rules.
+        val speedLimit = SpeedLimit.maxMetersPerSecond(
+            originalPoints,
+            original.type,
+            original.points.map { it.segmentIndex }.toIntArray()
+        )
         val hasAnyCoordinate = points.any { it.hasCoordinates }
         val result = if (hasAnyCoordinate) {
-            TrackFixer(reference, settings).fix(points)
+            TrackFixer(reference, settings, original.type, speedLimit).fix(points)
         } else {
             // A recording without a single GPS fix cannot be repaired by
             // matching points to the reference. Rebuild the whole route from
@@ -104,13 +115,33 @@ object FixEngine {
                 reference,
                 settings.fillMissingElevation
             )
-            GpxCodec.removeDistanceExtensions(source)
             rebuilt
         }
         GpxCodec.applyFixes(source, result)
         GpxCodec.applyInsertedPoints(source, result.inserted)
+        // A cumulative <distance> describes the original geometry. Once any
+        // coordinate changes (or a gap is filled with new points), keeping it
+        // makes Strava and similar services trust a stale number.
+        val coordinatesChanged = result.coordinateChanged.count { it } > 0
+        if (coordinatesChanged || result.inserted.isNotEmpty()) {
+            GpxCodec.removeDistanceExtensions(source)
+        }
         val output = GpxCodec.serialize(source)
         val name = GpxCodec.suggestedName(originalName, "_fixed")
+
+        val qualityBefore = TrackQuality.analyze(
+            originalPoints,
+            original.points.map { it.segmentIndex }.toIntArray(),
+            original.type,
+            speedLimit
+        )
+        val afterFile = parseTrack(output, reference = false)
+        val qualityAfter = TrackQuality.analyze(
+            afterFile.trackPoints(),
+            afterFile.points.map { it.segmentIndex }.toIntArray(),
+            afterFile.type ?: original.type,
+            speedLimit
+        )
 
         return ProcessResult(
             outputBytes = output,
@@ -120,7 +151,9 @@ object FixEngine {
                 pauseSecondsExcluded = pauseSecondsExcluded
             ),
             warnings = result.warnings,
-            referenceLengthMeters = reference.totalLength
+            referenceLengthMeters = reference.totalLength,
+            qualityBefore = qualityBefore,
+            qualityAfter = qualityAfter
         )
     }
 

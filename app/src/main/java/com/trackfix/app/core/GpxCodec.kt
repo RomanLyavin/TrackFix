@@ -50,7 +50,8 @@ data class GpxFile(
     val document: Document,
     val points: List<GpxPoint>,
     val namespaceUri: String?,
-    val reference: Boolean
+    val reference: Boolean,
+    val type: String?
 ) {
     fun trackPoints(): List<TrackPoint> = points.map { it.toTrackPoint() }
 }
@@ -99,7 +100,15 @@ object GpxCodec {
             )
         }
 
-        return GpxFile(document, points, namespaceUri, reference)
+        return GpxFile(document, points, namespaceUri, reference, trackType(document))
+    }
+
+    private fun trackType(document: Document): String? {
+        for (track in allElements(document, "trk")) {
+            val value = directChild(track, "type")?.textContent?.trim()
+            if (!value.isNullOrEmpty()) return value
+        }
+        return null
     }
 
     fun referencePaths(file: GpxFile): List<List<RefVertex>> {

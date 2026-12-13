@@ -153,4 +153,24 @@ class GitHubUpdateTest {
         assertEquals("1.7.1", GitHubUpdate.normalizeTag("1.7.1-beta"))
         assertEquals("1.7.1", GitHubUpdate.normalizeTag("1.7.1+build"))
     }
+
+    @Test
+    fun allowsOnlyHttpsUrlsOnGitHubHosts() {
+        assertTrue(GitHubUpdate.isAllowedUrl(GitHubUpdate.API_URL))
+        assertTrue(
+            GitHubUpdate.isAllowedUrl(
+                "https://github.com/RomanLyavin/TrackFix/releases/download/v1.8.5/TrackFix-1.8.5.apk"
+            )
+        )
+        assertTrue(
+            GitHubUpdate.isAllowedUrl(
+                "https://release-assets.githubusercontent.com/github-production-release-asset/1/file.apk?sig=x"
+            )
+        )
+        assertFalse(GitHubUpdate.isAllowedUrl("http://github.com/file.apk"))
+        assertFalse(GitHubUpdate.isAllowedUrl("https://evil.example.com/file.apk"))
+        assertFalse(GitHubUpdate.isAllowedUrl("https://github.com.evil.example/file.apk"))
+        assertFalse(GitHubUpdate.isAllowedUrl("https://example.com/https://github.com/x.apk"))
+        assertFalse(GitHubUpdate.isAllowedUrl("not a url"))
+    }
 }

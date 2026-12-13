@@ -26,8 +26,11 @@ object Geo {
         val p2 = Math.toRadians(lat2)
         val dLat = Math.toRadians(lat2 - lat1)
         val dLon = Math.toRadians(lon2 - lon1)
-        val a = sin(dLat / 2) * sin(dLat / 2) +
-            cos(p1) * cos(p2) * sin(dLon / 2) * sin(dLon / 2)
+        // Floating-point rounding can push the haversine term slightly above
+        // 1.0, which makes sqrt(1 - a) NaN for antipodal points.
+        val a = (sin(dLat / 2) * sin(dLat / 2) +
+            cos(p1) * cos(p2) * sin(dLon / 2) * sin(dLon / 2))
+            .coerceIn(0.0, 1.0)
         return 2 * EARTH_RADIUS_M * atan2(sqrt(a), sqrt(1 - a))
     }
 

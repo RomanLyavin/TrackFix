@@ -4,8 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
+import androidx.exifinterface.media.ExifInterface
 import android.util.Log
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -111,7 +111,6 @@ object PhotoLoader {
         return sample
     }
 
-    @Suppress("DEPRECATION")
     private fun readOrientation(bytes: ByteArray): Int {
         return try {
             ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(

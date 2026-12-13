@@ -6,6 +6,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 /**
  * The latest stable GitHub release with an Android APK asset.
@@ -32,6 +33,17 @@ object GitHubUpdate {
     private const val MAX_APK_BYTES = 80L * 1024L * 1024L
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
+    private const val MAX_REDIRECTS = 5
+
+    // GitHub serves release files from a few well-known hosts. Anything else
+    // (a compromised API response, a typo) must not be able to point the app
+    // at an arbitrary server.
+    private val allowedHosts = setOf(
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
 
     fun parseLatestRelease(json: String): GitHubRelease? {
         val root = JSONObject(json)
@@ -99,7 +111,7 @@ object GitHubUpdate {
     }
 
     fun fetchLatest(currentVersion: String): GitHubRelease {
-        val connection = openConnection(
+        val connection = openFollowingRedirects(
             API_URL,
             currentVersion,
             "application/vnd.github+json"
@@ -124,15 +136,19 @@ object GitHubUpdate {
         currentVersion: String,
         onProgress: (Int) -> Unit
     ): File {
-        if (!url.startsWith("https://", ignoreCase = true)) {
-            throw IOException("APK URL must use HTTPS")
+        if (!isAllowedUrl(url)) {
+            throw IOException("APK URL is not allowed")
         }
-        val connection = openConnection(
-            url,
-            currentVersion,
-            "application/octet-stream"
-        )
+        if (expectedSize > MAX_APK_BYTES) {
+            throw IOException("APK is too large")
+        }
+        var connection: HttpURLConnection? = null
         try {
+            connection = openFollowingRedirects(
+                url,
+                currentVersion,
+                "application/octet-stream"
+            )
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
                 throw IOException("APK HTTP $code")
@@ -165,8 +181,22 @@ object GitHubUpdate {
             }
             if (downloaded <= 0L) throw IOException("Downloaded APK is empty")
             return target
+        } catch (e: Exception) {
+            // Never leave a partial APK behind: a retry must start clean.
+            target.delete()
+            throw e
         } finally {
-            connection.disconnect()
+            connection?.disconnect()
+        }
+    }
+
+    internal fun isAllowedUrl(url: String): Boolean {
+        return try {
+            val parsed = URL(url)
+            parsed.protocol.equals("https", ignoreCase = true) &&
+                parsed.host.lowercase(Locale.US) in allowedHosts
+        } catch (e: Exception) {
+            false
         }
     }
 
@@ -183,6 +213,34 @@ object GitHubUpdate {
         return result
     }
 
+    /**
+     * Follows redirects manually so every hop can be checked against the
+     * host allowlist. [HttpURLConnection] would otherwise follow an arbitrary
+     * Location header on its own.
+     */
+    private fun openFollowingRedirects(
+        url: String,
+        currentVersion: String,
+        accept: String
+    ): HttpURLConnection {
+        var current = url
+        repeat(MAX_REDIRECTS + 1) {
+            if (!isAllowedUrl(current)) {
+                throw IOException("URL host is not allowed")
+            }
+            val connection = openConnection(current, currentVersion, accept)
+            val code = connection.responseCode
+            if (code !in 300..399) return connection
+            val location = connection.getHeaderField("Location")
+            connection.disconnect()
+            if (location.isNullOrBlank()) {
+                throw IOException("Redirect without Location")
+            }
+            current = URL(URL(current), location).toString()
+        }
+        throw IOException("Too many redirects")
+    }
+
     private fun openConnection(
         url: String,
         currentVersion: String,
@@ -191,7 +249,7 @@ object GitHubUpdate {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = CONNECT_TIMEOUT_MS
         connection.readTimeout = READ_TIMEOUT_MS
-        connection.instanceFollowRedirects = true
+        connection.instanceFollowRedirects = false
         connection.setRequestProperty("Accept", accept)
         connection.setRequestProperty("User-Agent", "TrackFix/$currentVersion")
         connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")

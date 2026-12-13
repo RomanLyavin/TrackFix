@@ -3,6 +3,7 @@
 // Browser ES module, no dependencies except the sibling geo.js module.
 
 import { Geo } from './geo.js';
+import { SpeedLimit } from './speed-limit.js';
 
 export const FIX_WARNINGS = Object.freeze({
   LARGE_CHANGES: 'LARGE_CHANGES',
@@ -36,7 +37,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   fillMissingElevation: true,
   followReference: false,
   detectPauses: false,
-  maxSpeedMetersPerSecond: 60.0
+  maxSpeedMetersPerSecond: 60.0,
+  activityType: null,
+  speedLimitMetersPerSecond: null
 });
 
 // ---------------------------------------------------------------------------
@@ -545,6 +548,7 @@ class TrackFixer {
     const ele = input.map((point) => point.ele);
     const coordinateChanged = new Array(n).fill(false);
     const elevationFilled = new Array(n).fill(false);
+    const speedReverted = new Array(n).fill(false);
     const warnings = new Set();
 
     // A recording without a single GPS fix cannot be repaired by matching
@@ -845,6 +849,19 @@ class TrackFixer {
       }
     }
 
+    // A repair must not introduce a sprint that the activity cannot contain.
+    // The reported "rounded lap" defect came from a long GPS gap where every
+    // missing point was placed at one spot: the track looked plausible
+    // locally, but its boundary jumps were 200-340 km/h. Revert only the
+    // changed points that create such an interval.
+    const speedLimitForGuard = finite(this.settings.speedLimitMetersPerSecond) &&
+      this.settings.speedLimitMetersPerSecond > 0.0
+      ? this.settings.speedLimitMetersPerSecond
+      : SpeedLimit.maxMetersPerSecond(input, this.settings.activityType);
+    this.revertImplausibleSpeeds(
+      input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted, speedLimitForGuard
+    );
+
     // Count and validate results.
     let fixedCoordinates = 0;
     let missingCoordinates = 0;
@@ -874,7 +891,7 @@ class TrackFixer {
           unresolvedFlags[i] = true;
         }
       }
-      if (unresolvedFlags[i]) unresolved++;
+      if (unresolvedFlags[i] && !speedReverted[i]) unresolved++;
     }
 
     const finiteDeviations = deviation.filter((value) => Number.isFinite(value));
@@ -1922,6 +1939,91 @@ class TrackFixer {
     }
     return clamp((index - left) / (right - left), 0.0, 1.0);
   }
+
+  /**
+   * Reverts repaired points while they create an interval faster than
+   * [maxSpeed]. Only points whose coordinates were changed are candidates;
+   * a correct original point is never moved. When a long GPS gap is filled
+   * at one spot, this peels the block back from both ends until the chord
+   * across the gap is the only connection left, which is a recording gap
+   * rather than a false sprint.
+   */
+  revertImplausibleSpeeds(input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted, maxSpeed) {
+    if (!finite(maxSpeed) || maxSpeed <= 0.0 || input.length < 2) return 0;
+    let validIndices = [];
+    for (let index = 0; index < input.length; index++) {
+      if (validCoordinate(lat[index], lon[index])) validIndices.push(index);
+    }
+
+    let reverted = 0;
+    let cursor = 1;
+    while (cursor < validIndices.length) {
+      const first = validIndices[cursor - 1];
+      const second = validIndices[cursor];
+      const seconds = secondsBetween(input[first].timeMs, input[second].timeMs);
+      const distance = seconds !== null && seconds > 0.0
+        ? Geo.distanceMeters(lat[first], lon[first], lat[second], lon[second])
+        : null;
+      const outputSpeed = distance !== null && seconds !== null ? distance / seconds : null;
+      // If the original interval was already this fast, the repair is not the
+      // cause. Keep it when it made the recording no worse.
+      let originalSpeed = null;
+      if (validCoordinate(input[first].lat, input[first].lon) &&
+          validCoordinate(input[second].lat, input[second].lon)) {
+        const originalSeconds = secondsBetween(input[first].timeMs, input[second].timeMs);
+        if (originalSeconds !== null && originalSeconds > 0.0) {
+          originalSpeed = Geo.distanceMeters(
+            input[first].lat, input[first].lon,
+            input[second].lat, input[second].lon
+          ) / originalSeconds;
+        }
+      }
+      const worseThanOriginal = outputSpeed !== null &&
+        (originalSpeed === null || outputSpeed > originalSpeed + 0.5);
+      const tooFast = outputSpeed !== null && outputSpeed > maxSpeed && worseThanOriginal;
+      if (!tooFast) {
+        cursor++;
+        continue;
+      }
+
+      let revertedAny = false;
+      if (coordinateChanged[second]) {
+        this.revertPoint(second, input, lat, lon, ele, coordinateChanged, elevationFilled);
+        speedReverted[second] = true;
+        reverted++;
+        revertedAny = true;
+      }
+      if (coordinateChanged[first]) {
+        this.revertPoint(first, input, lat, lon, ele, coordinateChanged, elevationFilled);
+        speedReverted[first] = true;
+        reverted++;
+        revertedAny = true;
+      }
+      if (!revertedAny) {
+        // Both ends are original data. The recording itself is fast here,
+        // and the repair must not touch it.
+        cursor++;
+        continue;
+      }
+
+      validIndices = [];
+      for (let index = 0; index < input.length; index++) {
+        if (validCoordinate(lat[index], lon[index])) validIndices.push(index);
+      }
+      // Only the intervals next to the reverted points changed. Restart
+      // there instead of rescanning the whole track after every point.
+      cursor = max(1, cursor - 1);
+    }
+    return reverted;
+  }
+
+  revertPoint(index, input, lat, lon, ele, coordinateChanged, elevationFilled) {
+    lat[index] = input[index].lat;
+    lon[index] = input[index].lon;
+    ele[index] = input[index].ele;
+    coordinateChanged[index] = false;
+    elevationFilled[index] = false;
+  }
 }
 
 /**
@@ -1944,7 +2046,12 @@ export function fixTrack(input, reference, settings = {}) {
       : Boolean(settings.detectPauses),
     maxSpeedMetersPerSecond: finite(settings.maxSpeedMetersPerSecond)
       ? settings.maxSpeedMetersPerSecond
-      : DEFAULT_SETTINGS.maxSpeedMetersPerSecond
+      : DEFAULT_SETTINGS.maxSpeedMetersPerSecond,
+    activityType: typeof settings.activityType === 'string' ? settings.activityType : null,
+    speedLimitMetersPerSecond: finite(settings.speedLimitMetersPerSecond) &&
+      settings.speedLimitMetersPerSecond > 0.0
+      ? settings.speedLimitMetersPerSecond
+      : null
   };
   return new TrackFixer(reference, resolved).fix(input || []);
 }

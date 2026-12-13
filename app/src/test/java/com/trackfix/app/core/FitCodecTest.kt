@@ -3,6 +3,7 @@ package com.trackfix.app.core
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -124,12 +125,9 @@ class FitCodecTest {
             assertEquals("hr $index", expected.heartRate, value(actual, "hr")?.toInt())
             assertEquals("cad $index", expected.cadence, value(actual, "cad")?.toInt())
             assertEquals("power $index", expected.power, value(actual, "power")?.toInt())
-            assertEquals(
-                "distance $index",
-                expected.cumulativeDistanceMeters ?: 0.0,
-                value(actual, "distance") ?: 0.0,
-                0.01
-            )
+            // The repaired coordinates no longer follow the sensor distance,
+            // so the stale cumulative extension must be dropped.
+            assertNull("distance $index", value(actual, "distance"))
             assertEquals(
                 "speed $index",
                 expected.speedMetersPerSecond ?: 0.0,

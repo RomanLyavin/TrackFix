@@ -2,10 +2,14 @@
 // Browser ES module, no build step and no npm dependencies.
 
 import { Geo } from './geo.js';
-import { GpxException, applyFixes, parseGpx, referencePaths, serializeGpx } from './gpx.js';
+import {
+  GpxException, applyFixes, parseGpx, referencePaths, removeDistanceExtensions, serializeGpx
+} from './gpx.js';
 import { parseFit, fitToGpx } from './fit.js';
 import { pauseMask, pauseSeconds } from './pause.js';
+import { analyze } from './quality.js';
 import { ReferencePath } from './reference.js';
+import { SpeedLimit } from './speed-limit.js';
 import { fixTrack } from './trackfixer.js';
 
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
@@ -147,7 +151,16 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
     throw new GpxException('reference has fewer than two valid points');
   }
 
-  const sourcePoints = original.points;
+  // Snapshot the source: applyFixes() mutates the very point objects that a
+  // bare reference would share, and the "before" report must describe the
+  // recording, not the repaired result.
+  const sourcePoints = original.points.map((point) => ({ ...point }));
+  const sourceSegments = segmentIndicesOf(sourcePoints);
+  // The workout average is taken from the original recording and is shared
+  // by the repair guard and both quality reports. Recomputing it on the
+  // repaired track would lower the limit as GPS gaps are restored to
+  // "missing", and the same track would be judged by two rules.
+  const speedLimit = SpeedLimit.maxMetersPerSecond(sourcePoints, original.type, sourceSegments);
   const pause = settings && settings.detectPauses ? pauseMask(sourcePoints) : [];
   let pausePointsExcluded = 0;
   let pauseSecondsExcluded = 0;
@@ -159,17 +172,38 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
     if (pausePointsExcluded > 0) original.points = continuousSourceDistance(sourcePoints, pause);
   }
 
-  const result = fixTrack(original.points, reference, settings || {});
+  const result = fixTrack(original.points, reference, {
+    ...(settings || {}),
+    activityType: original.type ?? null,
+    speedLimitMetersPerSecond: speedLimit
+  });
   // applyFixes changes only lat/lon/ele. Point count, order, time, sensors,
   // <type> and every other part of the source document remain untouched.
   applyFixes(original, result);
+  const coordinatesChanged = Array.from(result.coordinateChanged || []).some(Boolean);
+  if (coordinatesChanged) removeDistanceExtensions(original);
   const outputText = serializeGpx(original);
+
+  const qualityBefore = analyze(sourcePoints, sourceSegments, original.type, speedLimit);
+  const afterFile = parseGpx(outputText, { reference: false });
+  const qualityAfter = analyze(
+    afterFile.points,
+    segmentIndicesOf(afterFile.points),
+    afterFile.type ?? original.type,
+    speedLimit
+  );
 
   return {
     outputText,
     suggestedName: suggestedName(originalName, '_fixed'),
     stats: { ...result.stats, pausePointsExcluded, pauseSecondsExcluded },
     warnings: result.warnings,
-    referenceLengthMeters: reference.totalLength
+    referenceLengthMeters: reference.totalLength,
+    qualityBefore,
+    qualityAfter
   };
+}
+
+function segmentIndicesOf(points) {
+  return points.map((point) => (point.segmentIndex == null ? 0 : point.segmentIndex));
 }

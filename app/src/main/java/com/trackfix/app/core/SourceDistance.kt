@@ -135,32 +135,35 @@ object SourceDistance {
 
         // A missing speed must not look like a stop. Fill gaps with the rate of
         // the nearest interval that has real data, preferring the closer one.
+        // Precompute the nearest known interval on each side so a track with
+        // many missing speeds stays linear instead of scanning the whole file
+        // for every point.
+        val previousKnown = IntArray(points.size) { -1 }
+        val nextKnown = IntArray(points.size) { -1 }
+        var lastKnown = -1
+        for (index in 1 until points.size) {
+            if (hasRaw[index] && seconds[index] > 0.0) lastKnown = index
+            previousKnown[index] = lastKnown
+        }
+        var next = -1
+        for (index in points.size - 1 downTo 1) {
+            if (hasRaw[index] && seconds[index] > 0.0) next = index
+            nextKnown[index] = next
+        }
         for (index in 1 until points.size) {
             if (hasRaw[index] || seconds[index] <= 0.0) continue
-            var previous = -1
-            for (candidate in index - 1 downTo 1) {
-                if (hasRaw[candidate] && seconds[candidate] > 0.0) {
-                    previous = candidate
-                    break
-                }
-            }
-            var next = -1
-            for (candidate in index + 1 until points.size) {
-                if (hasRaw[candidate] && seconds[candidate] > 0.0) {
-                    next = candidate
-                    break
-                }
-            }
+            val previous = previousKnown[index]
+            val following = nextKnown[index]
             val rate = when {
-                previous >= 0 && next >= 0 -> {
-                    if (index - previous <= next - index) {
+                previous >= 0 && following >= 0 -> {
+                    if (index - previous <= following - index) {
                         raw[previous] / seconds[previous]
                     } else {
-                        raw[next] / seconds[next]
+                        raw[following] / seconds[following]
                     }
                 }
                 previous >= 0 -> raw[previous] / seconds[previous]
-                next >= 0 -> raw[next] / seconds[next]
+                following >= 0 -> raw[following] / seconds[following]
                 else -> fallbackSpeed
             }
             raw[index] = rate * seconds[index]

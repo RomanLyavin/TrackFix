@@ -47,6 +47,7 @@ import com.trackfix.app.core.ReferenceInfo
 import com.trackfix.app.core.TrackInfo
 import com.trackfix.app.core.TrackPreview
 import com.trackfix.app.core.TrackPreviewBuilder
+import com.trackfix.app.core.TrackQualityReport
 import com.trackfix.app.bugreport.BugReportClient
 import com.trackfix.app.bugreport.BugReportFile
 import com.trackfix.app.bugreport.BugReportMeta
@@ -807,6 +808,37 @@ class MainActivity : AppCompatActivity() {
                 )
             )
         }
+        lines.add(
+            getString(
+                R.string.summary_quality,
+                qualityValue(result.qualityBefore),
+                qualityValue(result.qualityAfter)
+            )
+        )
+        if (!result.qualityBefore.isClean) {
+            lines.add(
+                getString(
+                    R.string.summary_quality_breakdown,
+                    getString(R.string.quality_before),
+                    result.qualityBefore.gaps.runs,
+                    result.qualityBefore.spikes.runs,
+                    result.qualityBefore.pauses.runs,
+                    result.qualityBefore.noGps.runs
+                )
+            )
+        }
+        if (!result.qualityAfter.isClean) {
+            lines.add(
+                getString(
+                    R.string.summary_quality_breakdown,
+                    getString(R.string.quality_after),
+                    result.qualityAfter.gaps.runs,
+                    result.qualityAfter.spikes.runs,
+                    result.qualityAfter.pauses.runs,
+                    result.qualityAfter.noGps.runs
+                )
+            )
+        }
         if (stats.maxDeviationBefore > 0.0) {
             if (stats.maxDeviationCapped) {
                 lines.add(getString(R.string.summary_maxdev_capped, Geo.formatDistance(300.0)))
@@ -840,6 +872,27 @@ class MainActivity : AppCompatActivity() {
         }
 
         showResultCard(before, after)
+    }
+
+    private fun qualityValue(report: TrackQualityReport): String {
+        if (report.isClean) return getString(R.string.quality_clean)
+        return getString(
+            R.string.quality_value,
+            report.totalRuns,
+            Geo.formatDistance(report.totalMeters),
+            qualityDuration(report.totalSeconds)
+        )
+    }
+
+    private fun qualityDuration(seconds: Long): String {
+        val total = seconds.coerceAtLeast(0)
+        val minutes = total / 60
+        val rest = total % 60
+        return when {
+            minutes == 0L -> getString(R.string.quality_seconds, rest)
+            rest == 0L -> getString(R.string.quality_minutes, minutes)
+            else -> getString(R.string.quality_minutes_seconds, minutes, rest)
+        }
     }
 
     private fun showMergeResult(
@@ -930,7 +983,9 @@ class MainActivity : AppCompatActivity() {
 
         executor.execute {
             try {
-                contentResolver.openOutputStream(uri)?.use { output ->
+                // "wt" truncates an existing file. Without it, saving over a
+                // larger document can leave a tail of the old track behind.
+                contentResolver.openOutputStream(uri, "wt")?.use { output ->
                     output.write(bytes)
                     output.flush()
                 } ?: throw GpxException("cannot open output stream")
@@ -1059,6 +1114,11 @@ class MainActivity : AppCompatActivity() {
         val status = view.findViewById<TextView>(R.id.tvBugReportStatus)
         val send = view.findViewById<View>(R.id.btnBugReportSend)
         val openIssue = view.findViewById<View>(R.id.btnBugReportOpenIssue)
+        val consent = view.findViewById<MaterialCheckBox>(R.id.cbBugReportConsent)
+        send.isEnabled = false
+        consent.setOnCheckedChangeListener { _, checked ->
+            send.isEnabled = checked
+        }
 
         view.findViewById<View>(R.id.btnBugReportChoose).setOnClickListener {
             try {
@@ -1072,6 +1132,10 @@ class MainActivity : AppCompatActivity() {
             openExternalLink(url, "GitHub issue")
         }
         send.setOnClickListener {
+            if (!consent.isChecked) {
+                status.setText(R.string.bug_report_consent_required)
+                return@setOnClickListener
+            }
             val files = bugReportFiles.toList()
             val commentText = comment.text.toString()
             val emailText = email.text.toString()
@@ -1113,7 +1177,7 @@ class MainActivity : AppCompatActivity() {
                     Log.e(TAG, "Cannot submit bug report", e)
                     runOnUiThread { status.setText(R.string.bug_report_error) }
                 } finally {
-                    runOnUiThread { send.isEnabled = true }
+                    runOnUiThread { send.isEnabled = consent.isChecked }
                 }
             }
         }
@@ -1326,8 +1390,13 @@ class MainActivity : AppCompatActivity() {
                     dismissUpdateDialog()
                     updateBusy = false
                     val archiveVersion = ApkVerifier.versionName(this, target)
+                    val archiveCode = ApkVerifier.versionCode(this, target)
+                    val installedCode = ApkVerifier.installedVersionCode(this)
+                    val newerCode = installedCode == null ||
+                        (archiveCode != null && archiveCode > installedCode)
                     if (!ApkVerifier.isSameApp(this, target) ||
-                        archiveVersion != release.version
+                        archiveVersion != release.version ||
+                        !newerCode
                     ) {
                         target.delete()
                         showUpdateError(

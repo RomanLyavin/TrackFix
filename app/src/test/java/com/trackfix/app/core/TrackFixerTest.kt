@@ -1,7 +1,9 @@
 package com.trackfix.app.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -73,6 +75,48 @@ class TrackFixerTest {
             val (lat, lon) = loopPoint(index)
             assertEquals(lat, result.lat[index]!!, 1e-6)
             assertEquals(lon, result.lon[index]!!, 1e-6)
+        }
+    }
+
+    @Test
+    fun gapRepairThatWouldCreateASprintIsReverted() {
+        val input = track()
+        for (index in 20..80) {
+            input[index] = input[index].copy(
+                lat = null,
+                lon = null,
+                ele = null,
+                speedMetersPerSecond = 2.0,
+                cumulativeDistanceMeters = 200.0
+            )
+        }
+
+        val result = TrackFixer(reference(), FixSettings(30.0), "Running").fix(input)
+
+        for (index in 20..80) {
+            assertFalse("gap point $index must stay untouched", result.coordinateChanged[index])
+            assertNull(result.lat[index])
+            assertNull(result.lon[index])
+        }
+
+        val maxSpeed = SpeedLimit.maxMetersPerSecond(input, "Running")
+        var previous = -1
+        for (index in input.indices) {
+            if (!Geo.isValidCoordinate(result.lat[index], result.lon[index])) continue
+            if (previous >= 0) {
+                val seconds = SourceDistance.secondsBetween(
+                    input[previous].time, input[index].time
+                )!!
+                val meters = Geo.distanceMeters(
+                    result.lat[previous]!!, result.lon[previous]!!,
+                    result.lat[index]!!, result.lon[index]!!
+                )
+                assertTrue(
+                    "interval $previous-$index is ${meters / seconds} m/s",
+                    meters / seconds <= maxSpeed + 1e-9
+                )
+            }
+            previous = index
         }
     }
 
@@ -326,21 +370,23 @@ class TrackFixerTest {
 
     @Test
     fun boundaryGapUsesAnOffRouteFirstFixAsFallbackAnchor() {
-        val input = track()
+        val input = track().mapIndexed { index, point ->
+            point.copy(
+                time = start.plusSeconds(index * 30L),
+                speedMetersPerSecond = 2.0,
+                cumulativeDistanceMeters = index * 10.0
+            )
+        }.toMutableList()
         val shift = 100.0 / (111_320.0 * Math.cos(Math.toRadians(startLat)))
         for (index in 0..29) {
             input[index] = input[index].copy(
                 lat = null,
-                lon = null,
-                speedMetersPerSecond = 2.0,
-                cumulativeDistanceMeters = index * 10.0
+                lon = null
             )
         }
         for (index in 30..100) {
             input[index] = input[index].copy(
-                lon = input[index].lon!! + shift,
-                speedMetersPerSecond = 2.0,
-                cumulativeDistanceMeters = index * 10.0
+                lon = input[index].lon!! + shift
             )
         }
 

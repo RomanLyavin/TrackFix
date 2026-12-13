@@ -30,6 +30,7 @@ class TrackPreviewView @JvmOverloads constructor(
     private val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
+    private val segmentPath = Path()
 
     private var lineColor: Int
     private var changedColor: Int
@@ -76,7 +77,8 @@ class TrackPreviewView @JvmOverloads constructor(
                 continue
             }
             val changed = a.changed || b.changed
-            val path = Path()
+            val path = segmentPath
+            path.reset()
             path.moveTo(xOf(a), yOf(a))
             var j = i + 1
             while (j < points.size) {

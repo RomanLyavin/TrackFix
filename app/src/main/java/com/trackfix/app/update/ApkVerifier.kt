@@ -40,6 +40,29 @@ object ApkVerifier {
     fun versionName(context: Context, file: File): String? =
         packageInfo(context.packageManager, file)?.versionName
 
+    fun versionCode(context: Context, file: File): Long? =
+        packageInfo(context.packageManager, file)?.let { info ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        }
+
+    fun installedVersionCode(context: Context): Long? =
+        try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        } catch (e: Exception) {
+            null
+        }
+
     private fun packageInfo(packageManager: PackageManager, file: File): PackageInfo? =
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -71,8 +94,13 @@ object ApkVerifier {
         second: Array<Signature>?
     ): Boolean {
         if (first.isNullOrEmpty() || second.isNullOrEmpty()) return false
-        return first.any { a ->
-            second.any { b -> a.toByteArray().contentEquals(b.toByteArray()) }
+        // An APK signed by the same certificate plus an extra one must not
+        // pass: the signer set has to match exactly, not just overlap.
+        if (first.size != second.size) return false
+        val secondBytes = second.map { it.toByteArray() }
+        return first.all { signature ->
+            val bytes = signature.toByteArray()
+            secondBytes.any { it.contentEquals(bytes) }
         }
     }
 }

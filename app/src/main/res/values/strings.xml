@@ -197,6 +197,15 @@
     <string name="summary_pauses">Исключено точек паузы: %1$d (%2$s)</string>
     <string name="summary_runs">Проблемных участков: %1$d</string>
     <string name="summary_distance">Дистанция: %1$s → %2$s</string>
+    <string name="summary_quality">Сбойные участки: до — %1$s; после — %2$s</string>
+    <string name="summary_quality_breakdown">%1$s: разрывы %2$d, выбросы %3$d, паузы %4$d, без GPS %5$d</string>
+    <string name="quality_before">До</string>
+    <string name="quality_after">После</string>
+    <string name="quality_clean">нет</string>
+    <string name="quality_value">%1$d (%2$s, %3$s)</string>
+    <string name="quality_seconds">%1$d с</string>
+    <string name="quality_minutes">%1$d мин</string>
+    <string name="quality_minutes_seconds">%1$d мин %2$d с</string>
     <string name="summary_maxdev">Максимальное отклонение до: %1$s</string>
     <string name="summary_maxdev_capped">Максимальное отклонение до: больше %1$s</string>
     <string name="summary_clean">Проблемных координат не найдено. Трек оставлен без изменений.</string>
@@ -220,6 +229,8 @@
     <string name="bug_report_title">поделиться багом</string>
     <string name="bug_report_hint">укажите примеры файлов с ошибкой, добавьте подробности - какой режим использовали, какие галочки</string>
     <string name="bug_report_send">отправить</string>
+    <string name="bug_report_consent">Я понимаю, что отчёт, файлы и почта будут опубликованы в открытом GitHub issue, и согласен на это.</string>
+    <string name="bug_report_consent_required">Подтвердите согласие на публикацию</string>
     <string name="bug_report_files">Файлы</string>
     <string name="bug_report_choose">Выбрать</string>
     <string name="bug_report_comment">Комментарий</string>

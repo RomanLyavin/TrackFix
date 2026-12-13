@@ -419,6 +419,26 @@ function editElevationInnerXml(file, point, value) {
   point.innerXml = serialized.slice(serialized.indexOf('>') + 1, serialized.lastIndexOf('<'));
 }
 
+const DISTANCE_ELEMENT = /<(?:[\w.-]+:)?distance\b[^>]*>[\s\S]*?<\/(?:[\w.-]+:)?distance\s*>/gi;
+const DISTANCE_SELF_CLOSING = /<(?:[\w.-]+:)?distance\b[^>]*\/>/gi;
+
+/**
+ * A cumulative <distance> describes the original geometry. Once coordinates
+ * have changed it is stale, so remove it from every point instead of keeping
+ * a number that Strava and similar services may trust.
+ */
+export function removeDistanceExtensions(file) {
+  for (const point of (file && file.points) || []) {
+    point.distance = null;
+    if (typeof point.innerXml === 'string' && point.innerXml.length) {
+      point.innerXml = point.innerXml
+        .replace(DISTANCE_ELEMENT, '')
+        .replace(DISTANCE_SELF_CLOSING, '');
+    }
+  }
+  return file;
+}
+
 export function applyFixes(file, result) {
   const lat = (result && result.lat) || [];
   const lon = (result && result.lon) || [];

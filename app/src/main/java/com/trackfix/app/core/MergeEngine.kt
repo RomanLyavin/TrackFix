@@ -3,6 +3,7 @@ package com.trackfix.app.core
 import org.w3c.dom.Attr
 import org.w3c.dom.Document
 import org.w3c.dom.Element
+import org.w3c.dom.Node
 import java.time.Instant
 
 class MergeException(
@@ -309,8 +310,16 @@ object MergeEngine {
                     child.removeChild(extension)
                 }
             }
-            if (!child.hasChildNodes()) point.removeChild(child)
+            if (!hasElementChildren(child)) point.removeChild(child)
         }
+    }
+
+    private fun hasElementChildren(parent: Node): Boolean {
+        val children = parent.childNodes
+        for (index in 0 until children.length) {
+            if (children.item(index).nodeType == Node.ELEMENT_NODE) return true
+        }
+        return false
     }
 
     private fun collectNamespaceDeclarations(

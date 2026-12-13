@@ -69,7 +69,11 @@ class Error2426RegressionTest {
         }
 
         assertTrue("unchanged points before tail: $unchangedBeforeTail", unchangedBeforeTail > 700)
-        assertTrue("first changed second $firstChangedSecond", firstChangedSecond in 1720..1740)
+        // The speed guard keeps a few frozen tail points as an honest GPS gap
+        // instead of jumping from the off-route freeze straight onto the
+        // reference (that jump was over 300 km/h). Repair still starts within
+        // half a minute of the 28:45 freeze.
+        assertTrue("first changed second $firstChangedSecond", firstChangedSecond in 1720..1760)
         assertTrue("rewrote ${result.stats.fixedCoordinates} points", result.stats.fixedCoordinates < 350)
 
         var tailPoints = 0
