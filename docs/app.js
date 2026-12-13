@@ -580,7 +580,7 @@ function bindFix() {
           (Number(result.correctionDurationSeconds) || 0) > 0) {
         cards.push([
           'Исправлено:',
-          `${formatDuration(result.correctionDurationSeconds || 0)} / ${formatDistance(result.correctionDistanceMeters || 0)}`
+          `${formatDuration(result.correctionDurationSeconds || 0)} ${formatDistance(result.correctionDistanceMeters || 0)}`
         ]);
       }
       if (stats.frozenCoordinates > 0) {
@@ -604,7 +604,7 @@ function bindFix() {
       if (result.qualityBefore && result.qualityAfter) {
         cards.push([
           'Качество трека',
-          `${qualitySpeedValue(result.qualityBefore.maxSpeedDeviation)} → ${qualitySpeedValue(result.qualityAfter.maxSpeedDeviation)}`
+          `${qualitySpeedValue(result.qualityBefore.maxSpeedRatio)} → ${qualitySpeedValue(result.qualityAfter.maxSpeedRatio)}`
         ]);
       }
       if (stats.maxDeviationBefore > 0) {

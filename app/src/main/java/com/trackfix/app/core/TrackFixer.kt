@@ -2039,8 +2039,9 @@ class TrackFixer(
                 Geo.isValidCoordinate(lat[end + 1], lon[end + 1])) {
                 end++
             }
+            val count = end - index + 1
             val blockSeconds = secondsBetween(input[index].time, input[end].time) ?: 0.0
-            if (blockSeconds > 0.0) {
+            if (count >= 4 && blockSeconds >= 15.0) {
                 val blockDisplacement = Geo.distanceMeters(
                     lat[index]!!, lon[index]!!,
                     lat[end]!!, lon[end]!!

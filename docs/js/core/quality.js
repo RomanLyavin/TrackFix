@@ -27,7 +27,7 @@ function emptyReport() {
     spikes: segment(),
     pauses: segment(),
     noGps: segment(),
-    maxSpeedDeviation: 0.0
+    maxSpeedRatio: 1.0
   };
   decorate(report);
   return report;
@@ -159,19 +159,19 @@ export function analyze(points, segmentIndices = null, activityType = null, spee
     pauses: segment(pauseRuns, pauseMeters, pauseSeconds),
     noGps: segment(noGpsRuns, noGpsMeters, noGpsSeconds)
   };
-  report.maxSpeedDeviation = computeMaxSpeedDeviation(points, segmentIndices);
+  report.maxSpeedRatio = computeMaxSpeedRatio(points, segmentIndices);
   decorate(report);
   return report;
 }
 
 /**
- * Maximum over all intervals with real movement of
- * |intervalSpeed - averageSpeed|. Intervals without coordinates, zero
- * time or absurd single jumps are skipped, matching the intervals used
- * for the average.
+ * Maximum over all intervals with real movement of intervalSpeed / averageSpeed.
+ * Intervals without coordinates, zero time or absurd single jumps are skipped,
+ * matching the intervals used for the average.
  */
-function computeMaxSpeedDeviation(points, segmentIndices) {
+function computeMaxSpeedRatio(points, segmentIndices) {
   const average = SpeedLimit.averageMetersPerSecond(points, segmentIndices);
+  if (average <= 0.0) return 1.0;
   let maximum = 0.0;
   for (let index = 1; index < points.length; index++) {
     if (segmentIndices &&
@@ -184,9 +184,10 @@ function computeMaxSpeedDeviation(points, segmentIndices) {
     if (seconds === null || seconds <= 0.0) continue;
     const distance = Geo.distanceMeters(previous.lat, previous.lon, current.lat, current.lon);
     if (distance < SpeedLimit.MIN_MOVING_STEP_METERS) continue;
-    if (distance / seconds > SpeedLimit.MAX_PLAUSIBLE_INTERVAL_SPEED) continue;
-    const deviation = Math.abs(distance / seconds - average);
-    if (deviation > maximum) maximum = deviation;
+    const speed = distance / seconds;
+    if (speed > SpeedLimit.MAX_PLAUSIBLE_INTERVAL_SPEED) continue;
+    const ratio = speed / average;
+    if (ratio > maximum) maximum = ratio;
   }
-  return maximum;
+  return maximum > 0.0 ? maximum : 1.0;
 }

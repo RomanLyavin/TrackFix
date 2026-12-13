@@ -2045,8 +2045,9 @@ class TrackFixer {
           validCoordinate(lat[end + 1], lon[end + 1])) {
         end++;
       }
+      const count = end - index + 1;
       const blockSeconds = secondsBetween(input[index].timeMs, input[end].timeMs) || 0.0;
-      if (blockSeconds > 0.0) {
+      if (count >= 4 && blockSeconds >= 15.0) {
         const blockDisplacement = Geo.distanceMeters(lat[index], lon[index], lat[end], lon[end]);
         const expected = average * blockSeconds;
         if (blockDisplacement < expected * COLLAPSED_FILL_RATIO) {

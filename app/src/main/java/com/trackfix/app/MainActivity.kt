@@ -797,8 +797,8 @@ class MainActivity : AppCompatActivity() {
         lines.add(
             getString(
                 R.string.summary_quality,
-                qualitySpeedValue(result.qualityBefore.maxSpeedDeviation),
-                qualitySpeedValue(result.qualityAfter.maxSpeedDeviation)
+                qualitySpeedValue(result.qualityBefore.maxSpeedRatio),
+                qualitySpeedValue(result.qualityAfter.maxSpeedRatio)
             )
         )
         if (stats.maxDeviationBefore > 0.0) {

@@ -29,10 +29,10 @@ data class TrackQualityReport(
     val pauses: QualitySegment = QualitySegment(),
     val noGps: QualitySegment = QualitySegment(),
     /**
-     * Maximum deviation of any interval speed from the average speed of the
-     * whole track, in meters per second.
+     * Maximum ratio of any interval speed to the average speed of the whole
+     * track (1.0 means equal to average).
      */
-    val maxSpeedDeviation: Double = 0.0
+    val maxSpeedRatio: Double = 1.0
 ) {
     val totalRuns: Int get() = gaps.runs + spikes.runs + pauses.runs + noGps.runs
     val totalMeters: Double
@@ -143,27 +143,27 @@ object TrackQuality {
             previousCategory = category
         }
 
-        val maxSpeedDeviation = computeMaxSpeedDeviation(points, segmentIndices)
+        val maxSpeedRatio = computeMaxSpeedRatio(points, segmentIndices)
         return TrackQualityReport(
             gaps = QualitySegment(gapRuns, gapMeters, gapSeconds),
             spikes = QualitySegment(spikeRuns, spikeMeters, spikeSeconds),
             pauses = QualitySegment(pauseRuns, pauseMeters, pauseSeconds),
             noGps = QualitySegment(noGpsRuns, noGpsMeters, noGpsSeconds),
-            maxSpeedDeviation = maxSpeedDeviation
+            maxSpeedRatio = maxSpeedRatio
         )
     }
 
     /**
-     * Maximum over all intervals with real movement of
-     * |intervalSpeed - averageSpeed|. Intervals without coordinates, zero
-     * time or over MAX_PLAUSIBLE_INTERVAL_SPEED are skipped, matching the
-     * intervals used for the average.
+     * Maximum over all intervals with real movement of intervalSpeed / averageSpeed.
+     * Intervals without coordinates, zero time or over MAX_PLAUSIBLE_INTERVAL_SPEED
+     * are skipped, matching the intervals used for the average.
      */
-    private fun computeMaxSpeedDeviation(
+    private fun computeMaxSpeedRatio(
         points: List<TrackPoint>,
         segmentIndices: IntArray?
     ): Double {
         val average = SpeedLimit.averageMetersPerSecond(points, segmentIndices)
+        if (average <= 0.0) return 1.0
         var maximum = 0.0
         for (index in 1 until points.size) {
             if (segmentIndices != null && segmentIndices[index] != segmentIndices[index - 1]) {
@@ -179,11 +179,12 @@ object TrackQuality {
                 current.lat!!, current.lon!!
             )
             if (distance < SpeedLimit.MIN_MOVING_STEP_METERS) continue
-            if (distance / seconds > SpeedLimit.MAX_PLAUSIBLE_INTERVAL_SPEED) continue
-            val deviation = kotlin.math.abs(distance / seconds - average)
-            if (deviation > maximum) maximum = deviation
+            val speed = distance / seconds
+            if (speed > SpeedLimit.MAX_PLAUSIBLE_INTERVAL_SPEED) continue
+            val ratio = speed / average
+            if (ratio > maximum) maximum = ratio
         }
-        return maximum
+        return if (maximum > 0.0) maximum else 1.0
     }
 
     private enum class Category { GAP, SPIKE, PAUSE, NO_GPS }
