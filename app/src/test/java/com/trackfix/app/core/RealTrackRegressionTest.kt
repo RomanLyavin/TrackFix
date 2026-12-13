@@ -141,12 +141,18 @@ class RealTrackRegressionTest {
         for (index in sourceTimes.indices) {
             assertEquals("time $index", sourceTimes[index], outputTimes[index])
         }
-        assertTrue(output.points.all { it.lat != null && it.lon != null })
+        // A collapsed gap fill (points placed at one spot) is worse than a
+        // visible gap: keep such blocks missing instead of fabricating a
+        // rounded lap. The middle frozen block and the trailing no-GPS tail
+        // are both collapsed in this recording.
+        for (index in output.points.indices) {
+            if (output.points[index].lat != null && output.points[index].lon != null) continue
+            assertTrue("unexpected gap at $index", index in 575..601 || index in 2125..2558)
+        }
         assertTrue("max step ${maxStep(output)}", maxStep(output) < 60.0)
 
-        // The trailing GPS gap must continue forward from the last good point.
-        // Anchoring it at the beginning of the route produced 15 full laps plus
-        // an incomplete lap.
+        // The trailing GPS gap must NOT move backwards (the old bug anchored it
+        // at the route start). It stays missing rather than being fabricated.
         val travelled = cumulativeDistance(output)
         assertTrue("distance 2057 = ${travelled[2057]}", travelled[2057] > 5000.0)
         assertTrue("distance 2124 = ${travelled[2124]}", travelled[2124] > 5200.0)
@@ -154,23 +160,12 @@ class RealTrackRegressionTest {
             "trailing block moves backwards: ${travelled[2057]} -> ${travelled[2124]}",
             travelled[2124] - travelled[2057] > 100.0
         )
-        // One complete reference route is sixteen stadium laps.
-        assertTrue(
-            "total distance ${travelled.last()}",
-            travelled.last() > reference.totalLength * 0.95
-        )
-        assertTrue(
-            "total distance ${travelled.last()}",
-            travelled.last() < reference.totalLength * 1.05
-        )
+        // The valid part of the track still covers the route; the missing tail
+        // is not counted as distance.
+        val lastValid = output.points.indexOfLast { it.lat != null && it.lon != null }
+        assertTrue("last valid $lastValid", lastValid == 2124)
+        assertTrue("distance at last valid ${travelled[2124]}", travelled[2124] > 5000.0)
 
-        // The full reference route is completed at the start/finish seam.
-        val first = output.points.first()
-        val last = output.points.last()
-        val seam = Geo.distanceMeters(first.lat!!, first.lon!!, last.lat!!, last.lon!!)
-        assertTrue("end is $seam m from the start", seam < 40.0)
-        assertNotNull(output.points[2558].lat)
-        assertNotNull(output.points[2558].lon)
     }
 
     private fun fixFollow(source: String, referenceName: String, threshold: Double): GpxFile {

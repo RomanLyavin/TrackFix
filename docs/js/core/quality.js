@@ -26,7 +26,8 @@ function emptyReport() {
     gaps: segment(),
     spikes: segment(),
     pauses: segment(),
-    noGps: segment()
+    noGps: segment(),
+    maxSpeedDeviation: 0.0
   };
   decorate(report);
   return report;
@@ -158,6 +159,34 @@ export function analyze(points, segmentIndices = null, activityType = null, spee
     pauses: segment(pauseRuns, pauseMeters, pauseSeconds),
     noGps: segment(noGpsRuns, noGpsMeters, noGpsSeconds)
   };
+  report.maxSpeedDeviation = computeMaxSpeedDeviation(points, segmentIndices);
   decorate(report);
   return report;
+}
+
+/**
+ * Maximum over all intervals with real movement of
+ * |intervalSpeed - averageSpeed|. Intervals without coordinates, zero
+ * time or absurd single jumps are skipped, matching the intervals used
+ * for the average.
+ */
+function computeMaxSpeedDeviation(points, segmentIndices) {
+  const average = SpeedLimit.averageMetersPerSecond(points, segmentIndices);
+  let maximum = 0.0;
+  for (let index = 1; index < points.length; index++) {
+    if (segmentIndices &&
+        segmentIndices[index] !== segmentIndices[index - 1]) continue;
+    const previous = points[index - 1];
+    const current = points[index];
+    if (!Geo.isValidCoordinate(previous.lat ?? null, previous.lon ?? null) ||
+        !Geo.isValidCoordinate(current.lat ?? null, current.lon ?? null)) continue;
+    const seconds = secondsBetween(previous.timeMs, current.timeMs);
+    if (seconds === null || seconds <= 0.0) continue;
+    const distance = Geo.distanceMeters(previous.lat, previous.lon, current.lat, current.lon);
+    if (distance < SpeedLimit.MIN_MOVING_STEP_METERS) continue;
+    if (distance / seconds > SpeedLimit.MAX_PLAUSIBLE_INTERVAL_SPEED) continue;
+    const deviation = Math.abs(distance / seconds - average);
+    if (deviation > maximum) maximum = deviation;
+  }
+  return maximum;
 }

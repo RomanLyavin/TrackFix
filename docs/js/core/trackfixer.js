@@ -25,6 +25,10 @@ const DISTANCE_ALIGNMENT_PHASE_STEPS = 200;
 // A long, smooth run away from the reference is a real detour, not a glitch.
 // Only short shifted runs may be flattened onto the reference in normal mode.
 const MAX_REPAIRED_FAR_RUN_POINTS = 60;
+// A gap block whose filled points cover less than this fraction of the
+// distance the activity should cover during the gap is a false "rounded
+// lap": the repair collapsed the gap onto a single spot.
+const COLLAPSED_FILL_RATIO = 0.1;
 // A watch can keep accumulating sensor distance while the recording is paused.
 // The interval after such a pause has both ends at the same GPS position, so
 // its distance field must not be mapped as movement along the reference.
@@ -860,6 +864,14 @@ class TrackFixer {
       : SpeedLimit.maxMetersPerSecond(input, this.settings.activityType);
     this.revertImplausibleSpeeds(
       input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted, speedLimitForGuard
+    );
+
+    // A gap that the repair filled collapsed onto a single spot (for
+    // example when the watch froze completely during the gap). Such a block
+    // is a false "rounded lap": it must stay a missing block, not a chord
+    // across the gap.
+    this.revertCollapsedGapBlocks(
+      input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted
     );
 
     // Count and validate results.
@@ -2015,6 +2027,40 @@ class TrackFixer {
       cursor = max(1, cursor - 1);
     }
     return reverted;
+  }
+
+  revertCollapsedGapBlocks(input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted) {
+    const n = input.length;
+    const average = SpeedLimit.averageMetersPerSecond(input);
+    let index = 0;
+    while (index < n) {
+      if (validCoordinate(input[index].lat, input[index].lon) ||
+          !validCoordinate(lat[index], lon[index])) {
+        index++;
+        continue;
+      }
+      let end = index;
+      while (end + 1 < n &&
+          !validCoordinate(input[end + 1].lat, input[end + 1].lon) &&
+          validCoordinate(lat[end + 1], lon[end + 1])) {
+        end++;
+      }
+      const blockSeconds = secondsBetween(input[index].timeMs, input[end].timeMs) || 0.0;
+      if (blockSeconds > 0.0) {
+        const blockDisplacement = Geo.distanceMeters(lat[index], lon[index], lat[end], lon[end]);
+        const expected = average * blockSeconds;
+        if (blockDisplacement < expected * COLLAPSED_FILL_RATIO) {
+          for (let i = index; i <= end; i++) {
+            lat[i] = null;
+            lon[i] = null;
+            coordinateChanged[i] = false;
+            elevationFilled[i] = false;
+            speedReverted[i] = true;
+          }
+        }
+      }
+      index = end + 1;
+    }
   }
 
   revertPoint(index, input, lat, lon, ele, coordinateChanged, elevationFilled) {

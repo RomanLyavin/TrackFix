@@ -754,7 +754,6 @@ class MainActivity : AppCompatActivity() {
     ) {
         val stats = result.stats
         val lines = mutableListOf<String>()
-        lines.add(getString(R.string.summary_points, stats.totalPoints))
         if (stats.reconstructedCoordinates > 0) {
             lines.add(
                 getString(
@@ -766,14 +765,19 @@ class MainActivity : AppCompatActivity() {
         if (stats.insertedPoints > 0) {
             lines.add(getString(R.string.summary_inserted, stats.insertedPoints))
         }
-        if (stats.fixedCoordinates > 0 && stats.reconstructedCoordinates == 0) {
-            lines.add(getString(R.string.summary_fixed, stats.fixedCoordinates))
+        if (stats.fixedCoordinates > 0 || stats.missingCoordinates > 0 ||
+            (result.correctionDurationSeconds ?: 0.0) > 0.0
+        ) {
+            lines.add(
+                getString(
+                    R.string.summary_corrected,
+                    Geo.formatDuration((result.correctionDurationSeconds ?: 0.0).toLong()),
+                    Geo.formatDistance(result.correctionDistanceMeters ?: 0.0)
+                )
+            )
         }
         if (stats.frozenCoordinates > 0) {
             lines.add(getString(R.string.summary_frozen, stats.frozenCoordinates, stats.frozenRuns))
-        }
-        if (stats.missingCoordinates > 0 && stats.reconstructedCoordinates == 0) {
-            lines.add(getString(R.string.summary_missing, stats.missingCoordinates))
         }
         if (stats.filledElevations > 0) {
             lines.add(getString(R.string.summary_elevation, stats.filledElevations))
@@ -787,58 +791,16 @@ class MainActivity : AppCompatActivity() {
                 )
             )
         }
-        if (stats.problemBlocks > 0) {
-            lines.add(getString(R.string.summary_runs, stats.problemBlocks))
-        }
-        if (stats.leadingFixed > 0) {
-            lines.add(getString(R.string.summary_leading, stats.leadingFixed))
-        }
-        if (stats.trailingFixed > 0) {
-            lines.add(getString(R.string.summary_trailing, stats.trailingFixed))
-        }
         if (stats.unresolvedPoints > 0) {
             lines.add(getString(R.string.summary_unresolved, stats.unresolvedPoints))
-        }
-        if (stats.fixedCoordinates > 0) {
-            lines.add(
-                getString(
-                    R.string.summary_distance,
-                    Geo.formatDistance(stats.distanceBefore),
-                    Geo.formatDistance(stats.distanceAfter)
-                )
-            )
         }
         lines.add(
             getString(
                 R.string.summary_quality,
-                qualityValue(result.qualityBefore),
-                qualityValue(result.qualityAfter)
+                qualitySpeedValue(result.qualityBefore.maxSpeedDeviation),
+                qualitySpeedValue(result.qualityAfter.maxSpeedDeviation)
             )
         )
-        if (!result.qualityBefore.isClean) {
-            lines.add(
-                getString(
-                    R.string.summary_quality_breakdown,
-                    getString(R.string.quality_before),
-                    result.qualityBefore.gaps.runs,
-                    result.qualityBefore.spikes.runs,
-                    result.qualityBefore.pauses.runs,
-                    result.qualityBefore.noGps.runs
-                )
-            )
-        }
-        if (!result.qualityAfter.isClean) {
-            lines.add(
-                getString(
-                    R.string.summary_quality_breakdown,
-                    getString(R.string.quality_after),
-                    result.qualityAfter.gaps.runs,
-                    result.qualityAfter.spikes.runs,
-                    result.qualityAfter.pauses.runs,
-                    result.qualityAfter.noGps.runs
-                )
-            )
-        }
         if (stats.maxDeviationBefore > 0.0) {
             if (stats.maxDeviationCapped) {
                 lines.add(getString(R.string.summary_maxdev_capped, Geo.formatDistance(300.0)))
@@ -874,25 +836,9 @@ class MainActivity : AppCompatActivity() {
         showResultCard(before, after)
     }
 
-    private fun qualityValue(report: TrackQualityReport): String {
-        if (report.isClean) return getString(R.string.quality_clean)
-        return getString(
-            R.string.quality_value,
-            report.totalRuns,
-            Geo.formatDistance(report.totalMeters),
-            qualityDuration(report.totalSeconds)
-        )
-    }
-
-    private fun qualityDuration(seconds: Long): String {
-        val total = seconds.coerceAtLeast(0)
-        val minutes = total / 60
-        val rest = total % 60
-        return when {
-            minutes == 0L -> getString(R.string.quality_seconds, rest)
-            rest == 0L -> getString(R.string.quality_minutes, minutes)
-            else -> getString(R.string.quality_minutes_seconds, minutes, rest)
-        }
+    private fun qualitySpeedValue(value: Double): String {
+        if (!value.isFinite() || value < 0.0) return "—";
+        return String.format(Locale.US, "%.2f м/с", value)
     }
 
     private fun showMergeResult(

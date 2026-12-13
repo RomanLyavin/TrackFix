@@ -27,7 +27,12 @@ data class TrackQualityReport(
     val gaps: QualitySegment = QualitySegment(),
     val spikes: QualitySegment = QualitySegment(),
     val pauses: QualitySegment = QualitySegment(),
-    val noGps: QualitySegment = QualitySegment()
+    val noGps: QualitySegment = QualitySegment(),
+    /**
+     * Maximum deviation of any interval speed from the average speed of the
+     * whole track, in meters per second.
+     */
+    val maxSpeedDeviation: Double = 0.0
 ) {
     val totalRuns: Int get() = gaps.runs + spikes.runs + pauses.runs + noGps.runs
     val totalMeters: Double
@@ -138,12 +143,47 @@ object TrackQuality {
             previousCategory = category
         }
 
+        val maxSpeedDeviation = computeMaxSpeedDeviation(points, segmentIndices)
         return TrackQualityReport(
             gaps = QualitySegment(gapRuns, gapMeters, gapSeconds),
             spikes = QualitySegment(spikeRuns, spikeMeters, spikeSeconds),
             pauses = QualitySegment(pauseRuns, pauseMeters, pauseSeconds),
-            noGps = QualitySegment(noGpsRuns, noGpsMeters, noGpsSeconds)
+            noGps = QualitySegment(noGpsRuns, noGpsMeters, noGpsSeconds),
+            maxSpeedDeviation = maxSpeedDeviation
         )
+    }
+
+    /**
+     * Maximum over all intervals with real movement of
+     * |intervalSpeed - averageSpeed|. Intervals without coordinates, zero
+     * time or over MAX_PLAUSIBLE_INTERVAL_SPEED are skipped, matching the
+     * intervals used for the average.
+     */
+    private fun computeMaxSpeedDeviation(
+        points: List<TrackPoint>,
+        segmentIndices: IntArray?
+    ): Double {
+        val average = SpeedLimit.averageMetersPerSecond(points, segmentIndices)
+        var maximum = 0.0
+        for (index in 1 until points.size) {
+            if (segmentIndices != null && segmentIndices[index] != segmentIndices[index - 1]) {
+                continue
+            }
+            val previous = points[index - 1]
+            val current = points[index]
+            if (!previous.hasCoordinates || !current.hasCoordinates) continue
+            val seconds = SourceDistance.secondsBetween(previous.time, current.time) ?: continue
+            if (seconds <= 0.0) continue
+            val distance = Geo.distanceMeters(
+                previous.lat!!, previous.lon!!,
+                current.lat!!, current.lon!!
+            )
+            if (distance < SpeedLimit.MIN_MOVING_STEP_METERS) continue
+            if (distance / seconds > SpeedLimit.MAX_PLAUSIBLE_INTERVAL_SPEED) continue
+            val deviation = kotlin.math.abs(distance / seconds - average)
+            if (deviation > maximum) maximum = deviation
+        }
+        return maximum
     }
 
     private enum class Category { GAP, SPIKE, PAUSE, NO_GPS }

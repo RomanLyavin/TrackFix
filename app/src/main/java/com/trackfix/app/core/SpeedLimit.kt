@@ -16,9 +16,9 @@ object SpeedLimit {
     const val CYCLING_FACTOR = 5.0
 
     private const val MIN_AVERAGE_METERS_PER_SECOND = 2.0
-    private const val MAX_PLAUSIBLE_INTERVAL_SPEED = 45.0
+    const val MAX_PLAUSIBLE_INTERVAL_SPEED = 45.0
     private const val MAX_LIMIT_METERS_PER_SECOND = 45.0
-    private const val MIN_MOVING_STEP_METERS = 0.5
+    const val MIN_MOVING_STEP_METERS = 0.5
 
     fun factor(activityType: String?, medianMetersPerSecond: Double): Double {
         val type = activityType?.lowercase().orEmpty()

@@ -67,8 +67,11 @@
     <string name="error_merge_need_two">Добавьте минимум два файла.</string>
     <string name="error_merge_empty">После обрезки пересечений не осталось точек.</string>
 
-    <string name="summary_leading">Восстановлено в начале трека: %1$d</string>
-    <string name="summary_trailing">Восстановлено в конце трека: %1$d</string>
+
+
+
+
+
 
     <string name="photo_track_title">Трек тренировки</string>
     <string name="photo_track_hint">GPX или FIT с данными тренировки</string>
@@ -187,25 +190,13 @@
     <string name="info_file">%1$s\n%2$s</string>
 
     <string name="summary_title">Результат</string>
-    <string name="summary_points">Точек в треке: %1$d</string>
     <string name="summary_reconstructed">Восстановлено по эталону точек: %1$d</string>
     <string name="summary_inserted">Добавлено промежуточных точек в длинных пропусках: %1$d</string>
-    <string name="summary_fixed">Исправлено координат: %1$d</string>
+    <string name="summary_corrected">Исправлено: %1$s / %2$s</string>
     <string name="summary_frozen">Восстановлено после зависания GPS: %1$d точек (участков: %2$d)</string>
-    <string name="summary_missing">Заполнено пропущенных координат: %1$d</string>
     <string name="summary_elevation">Заполнено высот: %1$d</string>
     <string name="summary_pauses">Исключено точек паузы: %1$d (%2$s)</string>
-    <string name="summary_runs">Проблемных участков: %1$d</string>
-    <string name="summary_distance">Дистанция: %1$s → %2$s</string>
-    <string name="summary_quality">Сбойные участки: до — %1$s; после — %2$s</string>
-    <string name="summary_quality_breakdown">%1$s: разрывы %2$d, выбросы %3$d, паузы %4$d, без GPS %5$d</string>
-    <string name="quality_before">До</string>
-    <string name="quality_after">После</string>
-    <string name="quality_clean">нет</string>
-    <string name="quality_value">%1$d (%2$s, %3$s)</string>
-    <string name="quality_seconds">%1$d с</string>
-    <string name="quality_minutes">%1$d мин</string>
-    <string name="quality_minutes_seconds">%1$d мин %2$d с</string>
+    <string name="summary_quality">Качество трека: %1$s → %2$s</string>
     <string name="summary_maxdev">Максимальное отклонение до: %1$s</string>
     <string name="summary_maxdev_capped">Максимальное отклонение до: больше %1$s</string>
     <string name="summary_clean">Проблемных координат не найдено. Трек оставлен без изменений.</string>

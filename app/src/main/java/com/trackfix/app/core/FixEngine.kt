@@ -21,7 +21,9 @@ data class ProcessResult(
     val warnings: Set<FixWarning>,
     val referenceLengthMeters: Double,
     val qualityBefore: TrackQualityReport = TrackQualityReport(),
-    val qualityAfter: TrackQualityReport = TrackQualityReport()
+    val qualityAfter: TrackQualityReport = TrackQualityReport(),
+    val correctionDurationSeconds: Double = 0.0,
+    val correctionDistanceMeters: Double = 0.0
 )
 
 object FixEngine {
@@ -143,6 +145,28 @@ object FixEngine {
             speedLimit
         )
 
+        // Summary of the corrections: the elapsed time span of the points
+        // whose coordinates or elevations changed, and the distance the
+        // output route gained over the source.
+        var firstTouched = -1
+        var lastTouched = -1
+        for (index in result.coordinateChanged.indices) {
+            if (result.coordinateChanged[index] ||
+                (index < result.elevationFilled.size && result.elevationFilled[index])
+            ) {
+                if (firstTouched < 0) firstTouched = index
+                lastTouched = index
+            }
+        }
+        var correctionDurationSeconds = 0.0
+        if (firstTouched >= 0 && lastTouched >= firstTouched) {
+            val startTime = if (firstTouched < points.size) points[firstTouched].time else null
+            val endTime = if (lastTouched < points.size) points[lastTouched].time else null
+            val span = SourceDistance.secondsBetween(startTime, endTime)
+            if (span != null && span > 0.0) correctionDurationSeconds = span
+        }
+        val correctionDistanceMeters = max(0.0, result.stats.distanceAfter - result.stats.distanceBefore)
+
         return ProcessResult(
             outputBytes = output,
             suggestedName = name,
@@ -153,7 +177,9 @@ object FixEngine {
             warnings = result.warnings,
             referenceLengthMeters = reference.totalLength,
             qualityBefore = qualityBefore,
-            qualityAfter = qualityAfter
+            qualityAfter = qualityAfter,
+            correctionDurationSeconds = correctionDurationSeconds,
+            correctionDistanceMeters = correctionDistanceMeters
         )
     }
 

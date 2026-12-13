@@ -125,7 +125,7 @@ export function analyze(points, segmentIndices = null, activityType = null,
                         speedLimitMetersPerSecond = null): TrackQualityReport;
 ```
 
-Port `app/src/main/java/com/trackfix/app/core/TrackQuality.kt`. Categories are exclusive: `noGps`, `spikes`, `pauses`, `gaps`, in that order. Each category is `{ runs, meters, seconds, isClean }`; the report also exposes `totalRuns`, `totalMeters`, `totalSeconds` and `isClean`. When a shared `speedLimitMetersPerSecond` is passed, before and after use the same rule.
+Port `app/src/main/java/com/trackfix/app/core/TrackQuality.kt`. Categories are exclusive: `noGps`, `spikes`, `pauses`, `gaps`, in that order. Each category is `{ runs, meters, seconds, isClean }`; the report also exposes `totalRuns`, `totalMeters`, `totalSeconds`, `isClean` and `maxSpeedDeviation` (max |interval speed - whole-track average speed|, m/s). When a shared `speedLimitMetersPerSecond` is passed, before and after use the same rule.
 
 ## `core/fixengine.js`
 

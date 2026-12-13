@@ -193,12 +193,39 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
     speedLimit
   );
 
+  // Summary of the corrections: the elapsed time span of the points whose
+  // coordinates or elevations changed, and the distance the output route
+  // gained over the source.
+  let firstTouched = -1;
+  let lastTouched = -1;
+  for (let i = 0; i < (result.coordinateChanged || []).length; i++) {
+    if (result.coordinateChanged[i] ||
+        (result.elevationFilled && result.elevationFilled[i])) {
+      if (firstTouched < 0) firstTouched = i;
+      lastTouched = i;
+    }
+  }
+  let correctionDurationSeconds = 0.0;
+  if (firstTouched >= 0 && lastTouched >= firstTouched) {
+    const startTime = original.points[firstTouched]?.timeMs ?? null;
+    const endTime = original.points[lastTouched]?.timeMs ?? null;
+    if (startTime !== null && endTime !== null && endTime > startTime) {
+      correctionDurationSeconds = (endTime - startTime) / 1000.0;
+    }
+  }
+  const correctionDistanceMeters = Math.max(
+    0.0,
+    (result.stats?.distanceAfter ?? 0) - (result.stats?.distanceBefore ?? 0)
+  );
+
   return {
     outputText,
     suggestedName: suggestedName(originalName, '_fixed'),
     stats: { ...result.stats, pausePointsExcluded, pauseSecondsExcluded },
     warnings: result.warnings,
     referenceLengthMeters: reference.totalLength,
+    correctionDurationSeconds,
+    correctionDistanceMeters,
     qualityBefore,
     qualityAfter
   };

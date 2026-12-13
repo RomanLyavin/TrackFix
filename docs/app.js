@@ -295,19 +295,9 @@ function makeCard(label, value) {
   return card;
 }
 
-function qualityValue(report) {
-  if (!report) return '—';
-  if (report.isClean) return 'чисто';
-  return `${report.totalRuns} (${formatDistance(report.totalMeters)}, ${formatDuration(report.totalSeconds)})`;
-}
-
-function qualityBreakdown(report) {
-  return [
-    report.gaps.runs,
-    report.spikes.runs,
-    report.pauses.runs,
-    report.noGps.runs
-  ].join(' / ');
+function qualitySpeedValue(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return `${value.toFixed(2)} м/с`;
 }
 
 function showCards(target, cards, { warnings = [], note = null } = {}) {
@@ -578,7 +568,6 @@ function bindFix() {
 
       const stats = result.stats || {};
       const cards = [
-        ['Точек в треке', String(stats.totalPoints ?? '—')],
         ['Эталон', formatDistance(result.referenceLengthMeters)]
       ];
       if (stats.reconstructedCoordinates > 0) {
@@ -587,17 +576,18 @@ function bindFix() {
       if (stats.insertedPoints > 0) {
         cards.push(['Добавлено точек в длинных пропусках', `${stats.insertedPoints}`]);
       }
-      if (stats.fixedCoordinates > 0 && stats.reconstructedCoordinates === 0) {
-        cards.push(['Исправлено координат', `${stats.fixedCoordinates}`]);
+      if (stats.fixedCoordinates > 0 || stats.missingCoordinates > 0 ||
+          (Number(result.correctionDurationSeconds) || 0) > 0) {
+        cards.push([
+          'Исправлено:',
+          `${formatDuration(result.correctionDurationSeconds || 0)} / ${formatDistance(result.correctionDistanceMeters || 0)}`
+        ]);
       }
       if (stats.frozenCoordinates > 0) {
         cards.push([
           'Восстановлено после зависания GPS',
           `${stats.frozenCoordinates} точек / ${stats.frozenRuns || 0} участков`
         ]);
-      }
-      if (stats.missingCoordinates > 0 && stats.reconstructedCoordinates === 0) {
-        cards.push(['Заполнено пропущенных координат', `${stats.missingCoordinates}`]);
       }
       if (stats.filledElevations > 0) {
         cards.push(['Заполнено высот', `${stats.filledElevations}`]);
@@ -608,41 +598,14 @@ function bindFix() {
           `${stats.pausePointsExcluded} (${formatDuration(Number(stats.pauseSecondsExcluded) || 0)})`
         ]);
       }
-      if (stats.problemBlocks > 0) {
-        cards.push(['Проблемных участков', `${stats.problemBlocks}`]);
-      }
-      if (stats.leadingFixed > 0) {
-        cards.push(['Восстановлено в начале трека', `${stats.leadingFixed}`]);
-      }
-      if (stats.trailingFixed > 0) {
-        cards.push(['Восстановлено в конце трека', `${stats.trailingFixed}`]);
-      }
       if (stats.unresolvedPoints > 0) {
         cards.push(['Не удалось исправить точек', `${stats.unresolvedPoints}`]);
-      }
-      if (stats.fixedCoordinates > 0) {
-        cards.push([
-          'Дистанция',
-          `${formatDistance(stats.distanceBefore)} → ${formatDistance(stats.distanceAfter)}`
-        ]);
       }
       if (result.qualityBefore && result.qualityAfter) {
         cards.push([
           'Качество трека',
-          `${qualityValue(result.qualityBefore)} → ${qualityValue(result.qualityAfter)}`
+          `${qualitySpeedValue(result.qualityBefore.maxSpeedDeviation)} → ${qualitySpeedValue(result.qualityAfter.maxSpeedDeviation)}`
         ]);
-        if (!result.qualityBefore.isClean) {
-          cards.push([
-            'До: разрывы / выбросы / паузы / без GPS',
-            qualityBreakdown(result.qualityBefore)
-          ]);
-        }
-        if (!result.qualityAfter.isClean) {
-          cards.push([
-            'После: разрывы / выбросы / паузы / без GPS',
-            qualityBreakdown(result.qualityAfter)
-          ]);
-        }
       }
       if (stats.maxDeviationBefore > 0) {
         cards.push([

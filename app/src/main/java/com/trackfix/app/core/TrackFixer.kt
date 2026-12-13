@@ -18,6 +18,10 @@ private const val DISTANCE_ALIGNMENT_PHASE_STEPS = 200
 // A long, smooth run away from the reference is a real detour, not a glitch.
 // Only short shifted runs may be flattened onto the reference in normal mode.
 private const val MAX_REPAIRED_FAR_RUN_POINTS = 60
+// A gap block whose filled points cover less than this fraction of the
+// distance the activity should cover during the gap is a false "rounded
+// lap": the repair collapsed the gap onto a single spot.
+private const val COLLAPSED_FILL_RATIO = 0.1
 
 data class FixSettings(
     val maxDeviationMeters: Double = 30.0,
@@ -508,6 +512,14 @@ class TrackFixer(
         revertImplausibleSpeeds(
             input, lat, lon, ele, coordinateChanged, elevationFilled,
             speedReverted, maxPlausibleSpeed
+        )
+
+        // A gap that the repair filled collapsed onto a single spot (for
+        // example when the watch froze completely during the gap). That is
+        // a false "rounded lap": leave such a block missing instead of
+        // drawing a short chord across it.
+        revertCollapsedGapBlocks(
+            input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted
         )
 
         // Count and validate results.
@@ -1993,6 +2005,59 @@ class TrackFixer(
             cursor = max(1, cursor - 1)
         }
         return reverted
+    }
+
+    /**
+     * A gap block that the repair filled collapsed onto a single spot (for
+     * example when the watch froze completely during the gap). Such a block
+     * is a false "rounded lap": it must stay a missing block, not a chord
+     * across the gap. A block is kept only when its filled points cover at
+     * least [COLLAPSED_FILL_RATIO] of the distance the activity should cover
+     * during the block.
+     */
+    private fun revertCollapsedGapBlocks(
+        input: List<TrackPoint>,
+        lat: Array<Double?>,
+        lon: Array<Double?>,
+        ele: Array<Double?>,
+        coordinateChanged: BooleanArray,
+        elevationFilled: BooleanArray,
+        speedReverted: BooleanArray
+    ) {
+        val n = input.size
+        val average = SpeedLimit.averageMetersPerSecond(input)
+        var index = 0
+        while (index < n) {
+            if (Geo.isValidCoordinate(input[index].lat, input[index].lon) ||
+                !Geo.isValidCoordinate(lat[index], lon[index])) {
+                index++
+                continue
+            }
+            var end = index
+            while (end + 1 < n &&
+                !Geo.isValidCoordinate(input[end + 1].lat, input[end + 1].lon) &&
+                Geo.isValidCoordinate(lat[end + 1], lon[end + 1])) {
+                end++
+            }
+            val blockSeconds = secondsBetween(input[index].time, input[end].time) ?: 0.0
+            if (blockSeconds > 0.0) {
+                val blockDisplacement = Geo.distanceMeters(
+                    lat[index]!!, lon[index]!!,
+                    lat[end]!!, lon[end]!!
+                )
+                val expected = average * blockSeconds
+                if (blockDisplacement < expected * COLLAPSED_FILL_RATIO) {
+                    for (i in index..end) {
+                        lat[i] = null
+                        lon[i] = null
+                        coordinateChanged[i] = false
+                        elevationFilled[i] = false
+                        speedReverted[i] = true
+                    }
+                }
+            }
+            index = end + 1
+        }
     }
 
     private fun revertPoint(
