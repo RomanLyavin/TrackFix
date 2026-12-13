@@ -296,8 +296,8 @@ function makeCard(label, value) {
 }
 
 function qualitySpeedValue(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
-  return `${value.toFixed(2)} м/с`;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '—';
+  return `${value.toFixed(1)}×`;
 }
 
 function showCards(target, cards, { warnings = [], note = null } = {}) {

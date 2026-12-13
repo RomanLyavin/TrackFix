@@ -837,8 +837,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun qualitySpeedValue(value: Double): String {
-        if (!value.isFinite() || value < 0.0) return "—";
-        return String.format(Locale.US, "%.2f м/с", value)
+        if (!value.isFinite() || value <= 0.0) return "—"
+        return String.format(Locale.US, "%.1f×", value)
     }
 
     private fun showMergeResult(
