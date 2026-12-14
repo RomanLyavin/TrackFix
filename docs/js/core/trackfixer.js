@@ -960,7 +960,7 @@ class TrackFixer {
     if (!forceOnePass) {
       this.revertImplausibleSpeeds(
         input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted,
-        speedLimitForGuard, deviationBefore, threshold, spikeEndpoint
+        speedLimitForGuard, deviationBefore, threshold, spikeEndpoint, bad
       );
     }
 
@@ -2028,7 +2028,7 @@ class TrackFixer {
    * across the gap is the only connection left, which is a recording gap
    * rather than a false sprint.
    */
-  revertImplausibleSpeeds(input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted, maxSpeed, deviation = null, threshold = null, protectedFlags = null) {
+  revertImplausibleSpeeds(input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted, maxSpeed, deviation = null, threshold = null, protectedFlags = null, badFlags = null) {
     if (!finite(maxSpeed) || maxSpeed <= 0.0 || input.length < 2) return 0;
     let validIndices = [];
     for (let index = 0; index < input.length; index++) {
@@ -2068,15 +2068,15 @@ class TrackFixer {
 
       let revertedAny = false;
       const secondFar = deviation && threshold !== null && deviation[second] > threshold;
-      const firstFar = deviation && threshold !== null && deviation[first] > threshold;
-      if (coordinateChanged[second] && !secondFar &&
+      const secondWasBad = badFlags && badFlags[second];
+      if (coordinateChanged[second] && (!secondFar || secondWasBad) &&
           !(protectedFlags && protectedFlags[second])) {
         this.revertPoint(second, input, lat, lon, ele, coordinateChanged, elevationFilled);
         speedReverted[second] = true;
         reverted++;
         revertedAny = true;
       }
-      if (coordinateChanged[first] && !firstFar &&
+      if (coordinateChanged[first] && (!firstFar || badFlags && badFlags[first]) &&
           !(protectedFlags && protectedFlags[first])) {
         this.revertPoint(first, input, lat, lon, ele, coordinateChanged, elevationFilled);
         speedReverted[first] = true;
