@@ -207,8 +207,10 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
   }
   let correctionDurationSeconds = 0.0;
   if (firstTouched >= 0 && lastTouched >= firstTouched) {
-    const startTime = original.points[firstTouched]?.timeMs ?? null;
-    const endTime = original.points[lastTouched]?.timeMs ?? null;
+    // sourcePoints keeps the original indices; original.points may already
+    // contain the intermediate points inserted by the repair.
+    const startTime = sourcePoints[firstTouched]?.timeMs ?? null;
+    const endTime = sourcePoints[lastTouched]?.timeMs ?? null;
     if (startTime !== null && endTime !== null && endTime > startTime) {
       correctionDurationSeconds = (endTime - startTime) / 1000.0;
     }

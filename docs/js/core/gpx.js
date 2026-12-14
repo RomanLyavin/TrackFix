@@ -445,7 +445,8 @@ export function applyFixes(file, result) {
   const ele = (result && result.ele) || [];
   const coordinateChanged = (result && result.coordinateChanged) || [];
   const elevationFilled = (result && result.elevationFilled) || [];
-  for (let i = 0; i < (file?.points || []).length; i++) {
+  const originalCount = (file?.points || []).length;
+  for (let i = 0; i < originalCount; i++) {
     const point = file.points[i];
     const index = point.index == null ? i : point.index;
     if (coordinateChanged[index] && Number.isFinite(lat[index]) && Number.isFinite(lon[index])) {
@@ -456,6 +457,40 @@ export function applyFixes(file, result) {
       point.ele = ele[index];
       editElevationInnerXml(file, point, ele[index]);
     }
+  }
+
+  // Intermediate points inside long recording gaps. They are added after all
+  // fixes are applied, so the result indices still refer to the source points.
+  const inserted = (result && result.inserted) || [];
+  if (inserted.length) {
+    const byIndex = new Map();
+    for (const entry of inserted) {
+      if (!byIndex.has(entry.afterIndex)) byIndex.set(entry.afterIndex, []);
+      byIndex.get(entry.afterIndex).push(entry);
+    }
+    const expanded = [];
+    for (let i = 0; i < originalCount; i++) {
+      const point = file.points[i];
+      expanded.push(point);
+      for (const entry of byIndex.get(i) || []) {
+        expanded.push({
+          index: expanded.length,
+          segmentIndex: entry.segmentIndex ?? point.segmentIndex ?? 0,
+          lat: entry.lat,
+          lon: entry.lon,
+          ele: entry.ele ?? null,
+          timeMs: entry.timeMs,
+          timeText: formatTime(entry.timeMs),
+          innerXml: '',
+          speed: null,
+          distance: null,
+          cadence: null,
+          hr: null,
+          power: null
+        });
+      }
+    }
+    file.points = expanded;
   }
   return file;
 }

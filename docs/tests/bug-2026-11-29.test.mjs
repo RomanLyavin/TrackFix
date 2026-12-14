@@ -57,10 +57,28 @@ for (let index = 1; index < output.points.length; index++) {
 }
 assert.ok(maxStep < 50.0, `follow max step ${maxStep} m must not bridge a whole GPS gap`);
 
-// The normal repair is intentionally left unchanged: it keeps the recorded
-// route and its long gaps instead of stretching it over the reference.
-assert.ok(normal.stats.distanceAfter < referenceLength * 0.85);
-assert.equal(normal.stats.totalPoints, 5270);
+// The rebuilt normal repair also covers the whole reference: long recording
+// gaps are filled with intermediate reference points instead of chords.
+assert.ok(
+  normal.stats.distanceAfter >= referenceLength * 0.9 &&
+    normal.stats.distanceAfter <= referenceLength * 1.1,
+  `normal distance ${normal.stats.distanceAfter} must cover the reference ${referenceLength}`
+);
+assert.ok(normal.stats.insertedPoints > 0, 'long gaps get intermediate points');
+assert.equal(normal.stats.totalPoints, 5270 + normal.stats.insertedPoints);
+const normalOutput = parseTrack(new TextEncoder().encode(normal.outputText), 'normal.gpx');
+assert.equal(normalOutput.points.length, normal.stats.totalPoints);
+let normalMaxStep = 0;
+for (let index = 1; index < normalOutput.points.length; index++) {
+  const previous = normalOutput.points[index - 1];
+  const current = normalOutput.points[index];
+  if (!Geo.isValidCoordinate(previous.lat, previous.lon) ||
+      !Geo.isValidCoordinate(current.lat, current.lon)) continue;
+  normalMaxStep = Math.max(normalMaxStep, Geo.distanceMeters(
+    previous.lat, previous.lon, current.lat, current.lon
+  ));
+}
+assert.ok(normalMaxStep < 200.0, `normal max step ${normalMaxStep} m must not bridge a whole gap`);
 
 console.log(
   `WEB_20261129 reference=${referenceLength.toFixed(3)}m ` +

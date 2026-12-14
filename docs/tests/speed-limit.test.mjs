@@ -1,9 +1,10 @@
-// Regression for the false "rounded lap" repair (web core):
-// a repaired point must not jump far away from its correctly recorded
-// neighbours just because it was snapped to the reference;
+// Regression for the rebuilt repair (web core): the reference has priority.
+// - every point farther than the threshold, including a missing GPS fix, takes
+//   the reference coordinate sampled at the source cadence;
 // - repaired intervals must stay below the workout speed limit;
-// - a stale cumulative <distance> must be removed once coordinates change;
-// - the quality report must show the remaining GPS gap.
+// - a stale cumulative <distance> is removed once coordinates change;
+// - a repaired point that would create an implausible jump is reverted, so an
+//   honest GPS gap is not turned into a false sprint.
 import assert from 'node:assert/strict';
 
 import { process as processTrack } from '../js/core/fixengine.js';
@@ -17,23 +18,22 @@ const LAT0 = 45.0;
 const LON = 39.0;
 const STEP_METERS = 20.0;
 const STEP_DEGREES = STEP_METERS / 111_132.0;
-// The reference is a parallel line 80 m to the east.
 const LON_OFFSET = 80.0 / (111_320.0 * Math.cos((LAT0 * Math.PI) / 180.0));
 const START_MS = Date.parse('2026-12-12T06:00:00Z');
 const COUNT = 21;
 const MISSING = 10;
 
-function gpx(count, { missing = -1, shift = 0.0, distance = true } = {}) {
+function gpx(count, { missing = -1, offsetDegrees = 0.0, shiftMeters = 0.0, shiftAt = -1 } = {}) {
   const lines = [];
   for (let index = 0; index < count; index++) {
     const time = new Date(START_MS + index * 10_000).toISOString();
     const gone = index === missing;
+    const spikeDegrees = index === shiftAt
+      ? shiftMeters / (111_320.0 * Math.cos((LAT0 * Math.PI) / 180.0))
+      : 0.0;
     const lat = gone ? '' : ` lat="${(LAT0 + index * STEP_DEGREES).toFixed(7)}"`;
-    const lon = gone ? '' : ` lon="${(LON + shift).toFixed(7)}"`;
-    const extensions = distance
-      ? `<extensions><speed>2.0</speed><distance>${(index * STEP_METERS).toFixed(1)}</distance></extensions>`
-      : '';
-    lines.push(`      <trkpt${lat}${lon}><time>${time}</time>${extensions}</trkpt>`);
+    const lon = gone ? '' : ` lon="${(LON + offsetDegrees + spikeDegrees).toFixed(7)}"`;
+    lines.push(`      <trkpt${lat}${lon}><time>${time}</time></trkpt>`);
   }
   return `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
@@ -43,73 +43,77 @@ ${lines.join('\n')}
 </gpx>`;
 }
 
-const source = gpx(COUNT, { missing: MISSING });
-const reference = gpx(COUNT, { shift: LON_OFFSET, distance: false });
-const result = processTrack(
-  new TextEncoder().encode(source), 'source.gpx',
-  new TextEncoder().encode(reference), 'reference.gpx',
-  { maxDeviationMeters: 10.0, fillMissingElevation: false }
-);
-
-const sourcePoints = [];
-for (let index = 0; index < COUNT; index++) {
-  sourcePoints.push({
-    lat: index === MISSING ? null : LAT0 + index * STEP_DEGREES,
-    lon: index === MISSING ? null : LON,
-    timeMs: START_MS + index * 10_000
-  });
-}
-const limit = SpeedLimit.maxMetersPerSecond(sourcePoints, 'running');
-assert.ok(limit > 0, 'speed limit must be positive');
-
-assert.equal(result.qualityBefore.noGps.runs, 1, 'before: one missing GPS point');
-assert.equal(result.qualityAfter.spikes.runs, 0, 'after: no false sprint remains');
-assert.equal(result.qualityAfter.noGps.runs, 1, 'after: the honest gap remains');
-
-const outputPoints = result.outputText.split('<trkpt').slice(1).map((chunk, index) => {
-  const lat = /lat="([^"]*)"/.exec(chunk);
-  const lon = /lon="([^"]*)"/.exec(chunk);
-  const time = /<time\b[^>]*>([^<]+)<\/time>/.exec(chunk);
-  if (!time) throw new Error(`point ${index} has no time`);
-  return {
-    lat: lat && lat[1] ? Number(lat[1]) : null,
-    lon: lon && lon[1] ? Number(lon[1]) : null,
-    timeMs: Date.parse(time[1])
-  };
-});
-assert.equal(outputPoints.length, COUNT, 'point count is preserved');
-assert.equal(outputPoints[MISSING].lat, null, 'the unrepairable point stays missing');
-for (let index = 1; index < outputPoints.length; index++) {
-  const previous = outputPoints[index - 1];
-  const current = outputPoints[index];
-  if (!Geo.isValidCoordinate(previous.lat, previous.lon) ||
-      !Geo.isValidCoordinate(current.lat, current.lon)) continue;
-  const seconds = (current.timeMs - previous.timeMs) / 1000.0;
-  const meters = Geo.distanceMeters(previous.lat, previous.lon, current.lat, current.lon);
-  assert.ok(
-    meters / seconds <= limit + 1e-9,
-    `interval ${index - 1}-${index} is ${(meters / seconds * 3.6).toFixed(1)} km/h`
+function run(source, reference) {
+  return processTrack(
+    new TextEncoder().encode(source), 'source.gpx',
+    new TextEncoder().encode(reference), 'reference.gpx',
+    { maxDeviationMeters: 10.0, fillMissingElevation: false }
   );
 }
-assert.equal(
-  /<(?:[\w.-]+:)?distance\b/.test(result.outputText), true,
-  'distance stays when the guard reverts the only changed point'
-);
 
-// When the repair is unambiguous, the stale distance must be removed; when
-// the guard reverts the only changed point, the original geometry (and its
-// distance field) is still valid and stays.
-const onRoute = processTrack(
-  new TextEncoder().encode(source), 'source.gpx',
-  new TextEncoder().encode(gpx(COUNT, { distance: false })), 'reference.gpx',
-  { maxDeviationMeters: 10.0, fillMissingElevation: false }
+function outputPoints(result) {
+  return result.outputText.split('<trkpt').slice(1).map((chunk, index) => {
+    const lat = /lat="([^"]*)"/.exec(chunk);
+    const lon = /lon="([^"]*)"/.exec(chunk);
+    const time = /<time\b[^>]*>([^<]+)<\/time>/.exec(chunk);
+    if (!time) throw new Error(`point ${index} has no time`);
+    return {
+      lat: lat && lat[1] ? Number(lat[1]) : null,
+      lon: lon && lon[1] ? Number(lon[1]) : null,
+      timeMs: Date.parse(time[1])
+    };
+  });
+}
+
+const source = gpx(COUNT, { missing: MISSING });
+const sourceTimes = Array.from({ length: COUNT }, (_, index) => START_MS + index * 10_000);
+const limit = SpeedLimit.maxMetersPerSecond(
+  sourceTimes.map((timeMs, index) => ({
+    lat: index === MISSING ? null : LAT0 + index * STEP_DEGREES,
+    lon: index === MISSING ? null : LON,
+    timeMs
+  })),
+  'running'
 );
-assert.equal(
-  /<(?:[\w.-]+:)?distance\b/.test(onRoute.outputText), false,
-  'distance is removed after a successful repair'
-);
+assert.ok(limit > 0, 'speed limit must be positive');
+
+// A reference 80 m away: every point is farther than the 10 m threshold, so
+// the whole recording is re-laid onto the reference, including the GPS gap.
+const shifted = run(source, gpx(COUNT, { offsetDegrees: LON_OFFSET }));
+assert.equal(shifted.qualityBefore.noGps.runs, 1, 'before: one missing GPS point');
+assert.equal(shifted.qualityAfter.noGps.runs, 0, 'after: the gap is filled from the reference');
+assert.equal(shifted.qualityAfter.spikes.runs, 0, 'after: no false sprint remains');
+const shiftedPoints = outputPoints(shifted);
+assert.equal(shiftedPoints.length, COUNT, 'point count is preserved');
+assert.deepEqual(shiftedPoints.map((point) => point.timeMs), sourceTimes, 'times are preserved');
+for (const point of shiftedPoints) {
+  assert.ok(Geo.isValidCoordinate(point.lat, point.lon), 'every point has coordinates');
+}
+for (let index = 1; index < shiftedPoints.length; index++) {
+  const previous = shiftedPoints[index - 1];
+  const current = shiftedPoints[index];
+  const seconds = (current.timeMs - previous.timeMs) / 1000.0;
+  const meters = Geo.distanceMeters(previous.lat, previous.lon, current.lat, current.lon);
+  assert.ok(meters / seconds <= limit + 1e-9, `interval ${index - 1}-${index} exceeds the limit`);
+}
+assert.equal(/<(?:[\w.-]+:)?distance\b/.test(shifted.outputText), false, 'distance is removed');
+
+// A reference that matches the recording: only the missing point is filled,
+// but that is already a coordinate change, so the stale distance must go.
+const onRoute = run(source, gpx(COUNT));
+assert.equal(onRoute.stats.fixedCoordinates, 1, 'only the missing point changes');
+assert.ok(Geo.isValidCoordinate(outputPoints(onRoute)[MISSING].lat, outputPoints(onRoute)[MISSING].lon));
+assert.equal(/<(?:[\w.-]+:)?distance\b/.test(onRoute.outputText), false, 'distance is removed');
+
+// A reference with a 500 m spike: blindly copying it would create a 180 km/h
+// sprint. The speed guard reverts that point, leaving the honest GPS gap.
+const spiked = run(source, gpx(COUNT, { shiftAt: MISSING, shiftMeters: 500.0 }));
+assert.equal(spiked.qualityAfter.spikes.runs, 0, 'after: no false sprint remains');
+assert.equal(spiked.qualityAfter.noGps.runs, 1, 'the unrepairable gap stays a gap');
+assert.equal(outputPoints(spiked)[MISSING].lat, null, 'the reverted point has no coordinate');
 
 console.log(
-  `WEB_SPEED_GUARD limit=${(limit * 3.6).toFixed(1)}km/h ` +
-  `before=${result.qualityBefore.totalRuns} after=${result.qualityAfter.totalRuns}`
+  `WEB_REFERENCE_PRIORITY limit=${(limit * 3.6).toFixed(1)}km/h ` +
+  `fixed=${shifted.stats.fixedCoordinates} ` +
+  `guarded=${spiked.stats.fixedCoordinates}`
 );
