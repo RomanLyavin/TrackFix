@@ -930,6 +930,44 @@ class TrackFixer {
       segments.push({ start: cursor, end });
       cursor = end + 1;
     }
+    // Replace bad segments using monotonic interpolation along reference to avoid teleports.
+    const monoProtected = new Array(n).fill(false);
+    if (!forceOnePass && firstPath && this.reference.paths.length === 1) {
+      for (const segment of segments) {
+        let left = segment.start - 1;
+        while (left >= 0 && (sOf[left] == null)) left--;
+        let right = segment.end + 1;
+        while (right < n && (sOf[right] == null)) right++;
+        if (left < 0 || right >= n) continue;
+        const sLeft = sOf[left];
+        const sRight = sOf[right];
+        const tLeft = input[left].timeMs;
+        const tRight = input[right].timeMs;
+        if (!Number.isFinite(sLeft) || !Number.isFinite(sRight)) continue;
+        if (!Number.isFinite(tLeft) || !Number.isFinite(tRight) || tRight === tLeft) continue;
+        // Only when anchors go forward along reference; backward/wrap would be wrong.
+        if (sRight < sLeft) continue;
+        const monoS = new Array(n).fill(null);
+        const monoP = new Array(n).fill(0);
+        for (let i = segment.start; i <= segment.end; i++) {
+          const ti = input[i].timeMs;
+          if (!Number.isFinite(ti)) continue;
+          let t = (ti - tLeft) / (tRight - tLeft);
+          if (t < 0) t = 0; if (t > 1) t = 1;
+          monoS[i] = sLeft + t * (sRight - sLeft);
+          monoP[i] = 0;
+        }
+        const monoMapping = { sOf: monoS, pathIndexOf: monoP };
+        for (const sample of this.referenceSamples(monoMapping, segment.start, segment.end, fillElevation)) {
+          const index = sample.index;
+          refLat[index] = sample.lat;
+          refLon[index] = sample.lon;
+          refEle[index] = sample.ele;
+          monoProtected[index] = true;
+        }
+      }
+    }
+
     for (const segment of segments) {
       for (let index = segment.start; index <= segment.end; index++) {
         applyVertex(
@@ -958,12 +996,12 @@ class TrackFixer {
     // One-pass mode follows a monotonic reference mapping and needs no
     // per-point rollback; the guard stays for every other repair.
     if (!forceOnePass) {
+      const protectedFlags = new Array(n).fill(false);
+      for (let i = 0; i < n; i++) protectedFlags[i] = !!(spikeEndpoint[i] || monoProtected[i]);
       this.revertImplausibleSpeeds(
         input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted,
-        speedLimitForGuard, null, null, spikeEndpoint
+        speedLimitForGuard, null, null, protectedFlags
       );
-      // After revert, some points may be back to original (bad GPS) creating
-      // jumps. Smooth those jumps by interpolation; prefer reference snap when safe.
       this.smoothRemainingJumps(input, lat, lon, coordinateChanged, speedLimitForGuard, this.reference);
     }
 
