@@ -960,8 +960,11 @@ class TrackFixer {
     if (!forceOnePass) {
       this.revertImplausibleSpeeds(
         input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted,
-        speedLimitForGuard, deviationBefore, threshold, spikeEndpoint
+        speedLimitForGuard, null, null, spikeEndpoint
       );
+      // After revert, some points may be back to original (bad GPS) creating
+      // jumps. Smooth those jumps by interpolation; prefer reference snap when safe.
+      this.smoothRemainingJumps(input, lat, lon, coordinateChanged, speedLimitForGuard, this.reference);
     }
 
     // Filling a gap next to a point the speed guard had to revert would just
@@ -2099,6 +2102,62 @@ class TrackFixer {
       cursor = max(1, cursor - 1);
     }
     return reverted;
+  }
+
+  smoothRemainingJumps(input, lat, lon, coordinateChanged, maxSpeed, reference) {
+    if (!finite(maxSpeed) || maxSpeed <= 0.0 || input.length < 2) return;
+    const speedBetween = (a, b) => {
+      const sec = secondsBetween(input[a].timeMs, input[b].timeMs);
+      if (sec === null || sec <= 0.0) return null;
+      return Geo.distanceMeters(lat[a], lon[a], lat[b], lon[b]) / sec;
+    };
+    for (let pass = 0; pass < 5; pass++) {
+      let changed = false;
+      const valid = [];
+      for (let i = 0; i < input.length; i++) {
+        if (validCoordinate(lat[i], lon[i])) valid.push(i);
+      }
+      for (let k = 1; k < valid.length; k++) {
+        const a = valid[k - 1];
+        const b = valid[k];
+        const sp = speedBetween(a, b);
+        if (sp === null || sp <= maxSpeed) continue;
+        const prev = k >= 2 ? valid[k - 2] : null;
+        const next = k + 1 < valid.length ? valid[k + 1] : null;
+        const prevOk = prev != null ? ((speedBetween(prev, a) ?? 0) <= maxSpeed) : true;
+        const nextOk = next != null ? ((speedBetween(b, next) ?? 0) <= maxSpeed) : true;
+        const moveB = !(prevOk && !nextOk);
+        const target = moveB ? b : a;
+        const left = moveB ? a : prev;
+        const right = moveB ? next : b;
+        if (left == null || right == null || left === right) continue;
+        const ta = input[left].timeMs, tt = input[target].timeMs, tc = input[right].timeMs;
+        if (!Number.isFinite(ta) || !Number.isFinite(tt) || !Number.isFinite(tc) || tc === ta) continue;
+        let t = (tt - ta) / (tc - ta);
+        if (t < 0) t = 0; if (t > 1) t = 1;
+        const iLat = lat[left] + t * (lat[right] - lat[left]);
+        const iLon = lon[left] + t * (lon[right] - lon[left]);
+        let placed = false;
+        if (reference && typeof reference.nearestCandidates === 'function') {
+          const candidates = reference.nearestCandidates(iLat, iLon, 80, 1);
+          if (candidates.length > 0) {
+            const cand = candidates[0];
+            const secL = secondsBetween(input[left].timeMs, input[target].timeMs);
+            const secR = secondsBetween(input[target].timeMs, input[right].timeMs);
+            const okL = secL == null || secL <= 0 || (Geo.distanceMeters(lat[left], lon[left], cand.lat, cand.lon) / secL) <= maxSpeed;
+            const okR = secR == null || secR <= 0 || (Geo.distanceMeters(cand.lat, cand.lon, lat[right], lon[right]) / secR) <= maxSpeed;
+            if (okL && okR) {
+              lat[target] = cand.lat; lon[target] = cand.lon; coordinateChanged[target] = true; placed = true;
+            }
+          }
+        }
+        if (!placed) {
+          lat[target] = iLat; lon[target] = iLon; coordinateChanged[target] = true;
+        }
+        changed = true;
+      }
+      if (!changed) break;
+    }
   }
 
   revertCollapsedGapBlocks(input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted) {
