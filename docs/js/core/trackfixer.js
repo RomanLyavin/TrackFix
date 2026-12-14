@@ -904,13 +904,15 @@ class TrackFixer {
       }
     }
 
-    const bad = new Array(n).fill(false);
+    const deviationBefore = deviation.slice();
+    let bad = new Array(n).fill(false);
     for (let index = 0; index < n; index++) {
       if (refLat[index] === null) continue;
       // One-pass mode is the reference priority at its strictest: the whole
       // recording is re-laid on the reference, not only deviating stretches.
       bad[index] = forceOnePass || !valid[index] || deviation[index] > threshold;
     }
+
     // Endpoints of physically impossible jumps are re-laid from the
     // reference too, even when the jump was in the original recording.
     for (let index = 0; index < n; index++) {
@@ -958,7 +960,7 @@ class TrackFixer {
     if (!forceOnePass) {
       this.revertImplausibleSpeeds(
         input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted,
-        speedLimitForGuard, null, null, spikeEndpoint
+        speedLimitForGuard, deviationBefore, threshold, spikeEndpoint
       );
     }
 
@@ -976,7 +978,7 @@ class TrackFixer {
       }
       if (bad[index] && !coordinateChanged[index] && !speedReverted[index]) unresolved++;
     }
-    const finiteDeviations = deviation.filter((value) => Number.isFinite(value));
+    const finiteDeviations = deviationBefore.filter((value) => Number.isFinite(value));
     const maxDeviationBefore = finiteDeviations.length
       ? finiteDeviations.reduce((a, b) => max(a, b), 0.0)
       : 0.0;
