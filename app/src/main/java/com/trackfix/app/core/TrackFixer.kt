@@ -511,7 +511,7 @@ class TrackFixer(
             ?: SpeedLimit.maxMetersPerSecond(input, activityType)
         revertImplausibleSpeeds(
             input, lat, lon, ele, coordinateChanged, elevationFilled,
-            speedReverted, maxPlausibleSpeed
+            speedReverted, maxPlausibleSpeed, deviation, threshold
         )
 
         // A gap that the repair filled collapsed onto a single spot (for
@@ -1933,7 +1933,9 @@ class TrackFixer(
         coordinateChanged: BooleanArray,
         elevationFilled: BooleanArray,
         speedReverted: BooleanArray,
-        maxSpeed: Double
+        maxSpeed: Double,
+        deviation: DoubleArray? = null,
+        threshold: Double? = null
     ): Int {
         if (maxSpeed <= 0.0 || input.size < 2) return 0
         val validIndices = ArrayList<Int>(input.size)
@@ -1977,13 +1979,15 @@ class TrackFixer(
             }
 
             var revertedAny = false
-            if (coordinateChanged[second]) {
+            val secondFar = deviation != null && threshold != null && deviation[second] > threshold
+            val firstFar = deviation != null && threshold != null && deviation[first] > threshold
+            if (coordinateChanged[second] && !secondFar) {
                 revertPoint(second, input, lat, lon, ele, coordinateChanged, elevationFilled)
                 speedReverted[second] = true
                 reverted++
                 revertedAny = true
             }
-            if (coordinateChanged[first]) {
+            if (coordinateChanged[first] && !firstFar) {
                 revertPoint(first, input, lat, lon, ele, coordinateChanged, elevationFilled)
                 speedReverted[first] = true
                 reverted++

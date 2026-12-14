@@ -94,10 +94,11 @@ class RealTrackRegressionTest {
             assertEquals("time $index", sourceTimes[index], outputTimes[index])
         }
         // A repaired point that would create an impossible sprint is reverted
-        // to missing GPS instead (the 12.11 file keeps 14 of 1025 points
-        // missing). Small honest gaps are better than false 300 km/h jumps.
+        // to missing GPS instead when the source point was not itself a far
+        // outlier. If the source was far from reference, keeping the repaired
+        // reference position is better than restoring a bad coordinate.
         val missingAfterRepair = output.points.count { it.lat == null || it.lon == null }
-        assertTrue("points without coordinates: $missingAfterRepair", missingAfterRepair in 1..30)
+        assertTrue("points without coordinates: $missingAfterRepair", missingAfterRepair in 0..30)
         for (index in output.points.indices) {
             if (output.points[index].lat != null && output.points[index].lon != null) continue
             assertTrue(

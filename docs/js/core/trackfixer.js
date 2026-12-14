@@ -863,7 +863,7 @@ class TrackFixer {
       ? this.settings.speedLimitMetersPerSecond
       : SpeedLimit.maxMetersPerSecond(input, this.settings.activityType);
     this.revertImplausibleSpeeds(
-      input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted, speedLimitForGuard
+      input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted, speedLimitForGuard, deviation, threshold
     );
 
     // A gap that the repair filled collapsed onto a single spot (for
@@ -1960,7 +1960,7 @@ class TrackFixer {
    * across the gap is the only connection left, which is a recording gap
    * rather than a false sprint.
    */
-  revertImplausibleSpeeds(input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted, maxSpeed) {
+  revertImplausibleSpeeds(input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted, maxSpeed, deviation = null, threshold = null) {
     if (!finite(maxSpeed) || maxSpeed <= 0.0 || input.length < 2) return 0;
     let validIndices = [];
     for (let index = 0; index < input.length; index++) {
@@ -1999,13 +1999,15 @@ class TrackFixer {
       }
 
       let revertedAny = false;
-      if (coordinateChanged[second]) {
+      const secondFar = deviation && threshold !== null && deviation[second] > threshold;
+      const firstFar = deviation && threshold !== null && deviation[first] > threshold;
+      if (coordinateChanged[second] && !secondFar) {
         this.revertPoint(second, input, lat, lon, ele, coordinateChanged, elevationFilled);
         speedReverted[second] = true;
         reverted++;
         revertedAny = true;
       }
-      if (coordinateChanged[first]) {
+      if (coordinateChanged[first] && !firstFar) {
         this.revertPoint(first, input, lat, lon, ele, coordinateChanged, elevationFilled);
         speedReverted[first] = true;
         reverted++;
