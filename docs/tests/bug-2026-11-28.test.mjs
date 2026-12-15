@@ -88,12 +88,13 @@ const startGap = Geo.distanceMeters(
   followPoints[0].lat, followPoints[0].lon,
   referencePoints[0].lat, referencePoints[0].lon
 );
+const referenceLast = referencePoints[referencePoints.length - 1];
 const finishGap = Geo.distanceMeters(
   followPoints[followPoints.length - 1].lat, followPoints[followPoints.length - 1].lon,
-  referencePoints[0].lat, referencePoints[0].lon
+  referenceLast.lat, referenceLast.lon
 );
 assert.ok(startGap < 0.01, `follow start is ${startGap} m from the reference start`);
-assert.ok(finishGap < 0.01, `follow finish is ${finishGap} m from the reference start`);
+assert.ok(finishGap < 0.01, `follow finish is ${finishGap} m from the reference finish`);
 
 console.log(
   `WEB_REGRESSION reference=${referenceLength.toFixed(3)}m ` +

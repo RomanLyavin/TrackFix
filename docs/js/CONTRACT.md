@@ -106,9 +106,11 @@ FixResult = {
 Web 1.9.0 implements the reference-priority algorithm described in the
 project specification (not a line-by-line port of the old Kotlin code):
 
-- the reference is a continuous polyline; closed references get a straight
-  closing segment between the last and first vertex; sampling is linear at the
-  source cadence;
+- the reference is a continuous polyline; sampling is linear at the source
+  cadence. Follow-reference mode uses the reference exactly as given (no
+  artificial closing segment between finish and start); repair mode closes the
+  seam between the last and first vertex only when crossing it inside repeated
+  laps;
 - `followReference: true` ("полностью из эталона") scales the source
   cumulative distance to exactly one reference pass (`L / totalD`) and places
   every source point on the reference. If any interval would exceed 45 km/h

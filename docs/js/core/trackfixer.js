@@ -482,23 +482,12 @@ function followByReference(input, reference, settings, cycling, speedLimitStats)
   const elevationFilled = new Array(n).fill(false);
   const warnings = new Set();
   const fillElevation = Boolean(settings.fillMissingElevation);
-  // One pass over the reference: closed loops include the straight closing
-  // segment between the last and the first reference vertex, so the finish
-  // lands on the start line without a jump.
-  const onePassPaths = reference.paths.map((path) => buildRoute(path));
-  const totalLength = onePassPaths.reduce((sum, path) => sum + path.totalLength, 0.0);
-  const sampleAt = (value) => {
-    let offset = 0.0;
-    const last = onePassPaths.length - 1;
-    for (let index = 0; index < onePassPaths.length; index++) {
-      const path = onePassPaths[index];
-      if (value <= offset + path.totalLength || index === last) {
-        return sampleRoute(path, clamp(value - offset, 0, path.totalLength), false);
-      }
-      offset += path.totalLength;
-    }
-    return null;
-  };
+  // One pass over the reference exactly as it is given: no artificial closing
+  // segment between the last and the first reference point, so the finish
+  // stays at the reference finish even when the reference start and finish are
+  // close but not the same point.
+  const totalLength = reference.totalLength;
+  const sampleAt = (value) => sampleReferenceOnePass(reference, value);
   const valid = input.map((p) => validCoordinate(p.lat, p.lon));
   const hasAnyCoordinate = valid.some(Boolean);
   const distanceBefore = distanceOfArrays(lat, lon);
