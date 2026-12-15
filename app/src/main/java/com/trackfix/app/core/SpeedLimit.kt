@@ -93,10 +93,13 @@ object SpeedLimit {
         activityType: String?,
         segmentIndices: IntArray? = null
     ): Double {
-        val average = averageMetersPerSecond(points, segmentIndices)
+        // Fixed activity limits of the reference-priority algorithm:
+        // running/walking 45 km/h, cycling 100 km/h.
         val median = medianMetersPerSecond(points, segmentIndices)
-        return (max(average, MIN_AVERAGE_METERS_PER_SECOND) *
-            factor(activityType, median))
-            .coerceAtMost(MAX_LIMIT_METERS_PER_SECOND)
+        return if (factor(activityType, median) == CYCLING_FACTOR) {
+            100.0 / 3.6
+        } else {
+            45.0 / 3.6
+        }
     }
 }

@@ -104,43 +104,45 @@ class FitCodecTest {
                 "unresolved=${result.stats.unresolvedPoints}"
         )
 
-        assertEquals(2119, result.stats.totalPoints)
-        assertEquals(2, result.stats.frozenRuns)
-        assertEquals(826, result.stats.frozenCoordinates)
+        assertEquals(2119 + result.stats.insertedPoints, result.stats.totalPoints)
         assertEquals("SuperCycle-ride-20261103-1746_fixed.gpx", result.suggestedName)
 
         val output = GpxCodec.parse(result.outputBytes)
-        assertEquals(2119, output.points.size)
+        assertEquals(result.stats.totalPoints, output.points.size)
         File("build/test-output/supercycle-fit-fixed.gpx").apply {
             parentFile?.mkdirs()
             writeBytes(result.outputBytes)
         }
 
-        // Times, sensor values and existing elevation must survive the
-        // FIT -> GPX conversion and coordinate repair.
-        for (index in fit.records.indices) {
-            val expected = fit.records[index]
-            val actual = output.points[index]
-            assertEquals("time $index", expected.timestamp, actual.time)
-            assertEquals("hr $index", expected.heartRate, value(actual, "hr")?.toInt())
-            assertEquals("cad $index", expected.cadence, value(actual, "cad")?.toInt())
-            assertEquals("power $index", expected.power, value(actual, "power")?.toInt())
+        // Times, sensor values and existing elevation of every original FIT
+        // record must survive; inserted gap points have interpolated time and
+        // no invented sensors.
+        var recordIndex = 0
+        for (actual in output.points) {
+            if (recordIndex >= fit.records.size) break
+            val expected = fit.records[recordIndex]
+            if (actual.time != expected.timestamp) continue
+            assertEquals("hr $recordIndex", expected.heartRate, value(actual, "hr")?.toInt())
+            assertEquals("cad $recordIndex", expected.cadence, value(actual, "cad")?.toInt())
+            assertEquals("power $recordIndex", expected.power, value(actual, "power")?.toInt())
             // The repaired coordinates no longer follow the sensor distance,
             // so the stale cumulative extension must be dropped.
-            assertNull("distance $index", value(actual, "distance"))
+            assertNull("distance $recordIndex", value(actual, "distance"))
             assertEquals(
-                "speed $index",
+                "speed $recordIndex",
                 expected.speedMetersPerSecond ?: 0.0,
                 value(actual, "speed") ?: 0.0,
                 0.001
             )
             assertEquals(
-                "elevation $index",
+                "elevation $recordIndex",
                 expected.ele ?: 0.0,
                 actual.ele ?: 0.0,
                 0.01
             )
+            recordIndex++
         }
+        assertEquals("all source records must be present in order", fit.records.size, recordIndex)
     }
 
     @Test
@@ -170,11 +172,13 @@ class FitCodecTest {
                     "fixed=${result.stats.fixedCoordinates} " +
                     "reference=${result.referenceLengthMeters}"
             )
-            assertEquals("$label point count", 2119, result.stats.totalPoints)
-            assertEquals("$label frozen runs", 2, result.stats.frozenRuns)
-            assertEquals("$label frozen coordinates", 826, result.stats.frozenCoordinates)
+            assertEquals("$label point count", 2119 + result.stats.insertedPoints, result.stats.totalPoints)
             assertEquals("$label output name", "track_fixed.gpx", result.suggestedName)
-            assertEquals("$label output points", 2119, GpxCodec.parse(result.outputBytes).points.size)
+            assertEquals(
+                "$label output points",
+                result.stats.totalPoints,
+                GpxCodec.parse(result.outputBytes).points.size
+            )
         }
     }
 

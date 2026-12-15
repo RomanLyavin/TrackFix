@@ -42,7 +42,8 @@ data class GpxPoint(
         time = time,
         speedMetersPerSecond = speedMetersPerSecond,
         cumulativeDistanceMeters = cumulativeDistanceMeters,
-        cadence = cadence
+        cadence = cadence,
+        segmentIndex = segmentIndex
     )
 }
 

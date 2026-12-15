@@ -614,6 +614,37 @@ function followByReference(input, reference, settings, cycling, speedLimitStats)
   );
 }
 
+/**
+ * Consecutive points with the same coordinates (GPS frozen) while the
+ * recording's distance keeps growing are a frozen GPS run, not a stop:
+ * they never become progress anchors and their coordinates are rebuilt from
+ * the reference.
+ */
+function detectFrozenFlags(input, D, valid, timesMs) {
+  const n = input.length;
+  const frozen = new Array(n).fill(false);
+  let i = 0;
+  while (i < n) {
+    if (!valid[i]) { i++; continue; }
+    let j = i;
+    while (j + 1 < n && valid[j + 1] &&
+      Geo.distanceMeters(input[j].lat, input[j].lon, input[j + 1].lat, input[j + 1].lon) <= 0.5) {
+      j++;
+    }
+    if (j - i >= 2) {
+      const t0 = timesMs[i];
+      const t1 = timesMs[j];
+      const duration = (t0 != null && t1 != null) ? (t1 - t0) / 1000.0 : 0.0;
+      const moved = D[j] - D[i];
+      if (duration > 0.0 && moved >= 10.0) {
+        for (let k = i; k <= j; k++) frozen[k] = true;
+      }
+    }
+    i = j + 1;
+  }
+  return frozen;
+}
+
 // ---------------------------------------------------------------------------
 // Mode B: ordinary repair with reference priority
 // ---------------------------------------------------------------------------
@@ -647,6 +678,8 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     ? Math.max(6.0, avgSpeed * 4.0)
     : Math.max(3.5, avgSpeed * 1.8 + 1.0));
   const snapRadius = Math.min(250.0, Math.max(80.0, threshold * 3.0));
+  const timesMs = input.map((p) => (finite(p.timeMs) ? p.timeMs : null));
+  const frozen = detectFrozenFlags(input, D, valid, timesMs);
 
   const candidatesAt = (index) => {
     if (!valid[index]) return [];
@@ -673,7 +706,7 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     const seedProj = reference.nearest(input[seedIndex].lat, input[seedIndex].lon, 300.0);
     waypointDist[seedIndex] = seedProj ? seedProj.distance : Infinity;
     for (let i = seedIndex + 1; i < n; i++) {
-      if (!valid[i]) continue;
+      if (!valid[i] || frozen[i]) continue;
       const deltaD = Math.max(0.0, D[i] - D[lastIdx]);
       const expectedMove = deltaD * k;
       const predicted = lastU + dir * expectedMove;
@@ -724,7 +757,9 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     };
   };
 
-  const firstValid = valid.findIndex(Boolean);
+  let firstValid = -1;
+  for (let i = 0; i < n; i++) if (valid[i] && !frozen[i]) { firstValid = i; break; }
+  if (firstValid < 0) firstValid = valid.findIndex(Boolean);
   const hypotheses = [];
   // Nominal one-pass mapping by source distance.
   {
@@ -792,10 +827,13 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
   let best = hypotheses[0];
   let forceNominal = false;
   if (!closed && totalD > L * 1.2) forceNominal = true;
-  const validCount = valid.filter(Boolean).length;
-  if (!forceNominal && best.kind === 'seed' && validCount > 0 &&
-      best.waypoints < validCount * 0.6) {
-    forceNominal = true;
+  if (!forceNominal && best.kind === 'seed') {
+    let eligibleCount = 0;
+    for (let i = 0; i < n; i++) {
+      if (!valid[i] || frozen[i]) continue;
+      if (reference.nearest(input[i].lat, input[i].lon, snapRadius)) eligibleCount++;
+    }
+    if (eligibleCount > 0 && best.waypoints < eligibleCount * 0.6) forceNominal = true;
   }
   if (forceNominal) {
     best = hypotheses.find((h) => h.kind === 'nominal') || best;
@@ -886,20 +924,16 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
   for (let i = 0; i < n; i++) {
     const vtx = sampleRoute(route, u[i], closed);
     if (!vtx || !validCoordinate(vtx.lat, vtx.lon)) continue;
-    if (valid[i]) {
+    if (valid[i] && !frozen[i]) {
       const dist = Geo.distanceMeters(input[i].lat, input[i].lon, vtx.lat, vtx.lon);
       if (dist <= threshold + 1e-6) continue;
-    } else {
+    } else if (!valid[i]) {
       missingCoordinates++;
     }
     outLat[i] = vtx.lat;
     outLon[i] = vtx.lon;
     changedSeed[i] = true;
     fixedCoordinates++;
-    if (fillElevation && ele[i] == null && vtx.ele != null) {
-      ele[i] = vtx.ele;
-      elevationFilled[i] = true;
-    }
   }
 
   const inserted = buildGapPoints(
@@ -986,6 +1020,19 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     }
   }
   for (const e of inserted) delete e._u;
+
+  // Missing elevation is filled from the reference sample for every source
+  // point, including points whose coordinates were kept.
+  if (fillElevation) {
+    for (let i = 0; i < n; i++) {
+      if (ele[i] != null) continue;
+      const vtx = sampleRoute(route, u[i], closed);
+      if (vtx && vtx.ele != null) {
+        ele[i] = vtx.ele;
+        elevationFilled[i] = true;
+      }
+    }
+  }
 
   // Final changed flags and repaired-block counter.
   let problemBlocks = 0;

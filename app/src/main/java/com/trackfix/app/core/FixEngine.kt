@@ -105,20 +105,9 @@ object FixEngine {
             original.type,
             original.points.map { it.segmentIndex }.toIntArray()
         )
-        val hasAnyCoordinate = points.any { it.hasCoordinates }
-        val result = if (hasAnyCoordinate) {
-            TrackFixer(reference, settings, original.type, speedLimit).fix(points)
-        } else {
-            // A recording without a single GPS fix cannot be repaired by
-            // matching points to the reference. Rebuild the whole route from
-            // the reference and the source moving time instead.
-            val rebuilt = NoGpsReconstructor.reconstruct(
-                points,
-                reference,
-                settings.fillMissingElevation
-            )
-            rebuilt
-        }
+        // The reference-priority fixer handles both recordings with GPS and
+        // recordings without any GPS fix (one-pass distance layout + gaps).
+        val result = TrackFixer(reference, settings, original.type, speedLimit).fix(points)
         GpxCodec.applyFixes(source, result)
         GpxCodec.applyInsertedPoints(source, result.inserted)
         // A cumulative <distance> describes the original geometry. Once any

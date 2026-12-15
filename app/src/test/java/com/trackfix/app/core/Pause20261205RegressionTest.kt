@@ -99,6 +99,6 @@ class Pause20261205RegressionTest {
         )
         assertEquals(0, result.stats.pausePointsExcluded)
         assertEquals(0L, result.stats.pauseSecondsExcluded)
-        assertEquals(707, GpxCodec.parse(result.outputBytes).points.size)
+        assertEquals(707 + result.stats.insertedPoints, GpxCodec.parse(result.outputBytes).points.size)
     }
 }

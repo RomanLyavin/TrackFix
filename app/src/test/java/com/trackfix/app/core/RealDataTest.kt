@@ -29,9 +29,11 @@ class RealDataTest {
             .fix(file.trackPoints())
 
         assertEquals(790, result.stats.totalPoints)
-        assertEquals(0, result.stats.fixedCoordinates)
-        assertEquals(0, result.stats.problemBlocks)
-        for (index in file.points.indices) {
+        // The last 12 seconds of this recording are 12..53 m from the
+        // reference, so the reference-priority repair replaces only them.
+        assertEquals(12, result.stats.fixedCoordinates)
+        assertEquals(1, result.stats.problemBlocks)
+        for (index in 0..777) {
             val point = file.points[index]
             assertEquals(point.lat!!, result.lat[index]!!, 0.0)
             assertEquals(point.lon!!, result.lon[index]!!, 0.0)
@@ -60,7 +62,7 @@ class RealDataTest {
         val result = TrackFixer(reference, FixSettings(30.0, fillMissingElevation = true)).fix(input)
 
         assertEquals(790, result.lat.size)
-        assertEquals(10, result.stats.fixedCoordinates)
+        assertEquals(22, result.stats.fixedCoordinates)
         assertEquals(5, result.stats.missingCoordinates)
         for (index in broken) {
             assertNotNull("coordinate $index was not filled", result.lat[index])
@@ -78,16 +80,15 @@ class RealDataTest {
         assertEquals(cadencesBefore, valuesOf(reparsed, "cad"))
         assertEquals(elevationsBefore, reparsed.points.map { it.ele })
 
-        for (index in reparsed.points.indices) {
+        for (index in 0..777) {
+            if (index in broken) continue
             val point = reparsed.points[index]
-            if (index !in broken) {
-                assertEquals(file.points[index].lat!!, point.lat!!, 0.0)
-                assertEquals(file.points[index].lon!!, point.lon!!, 0.0)
-            }
+            assertEquals(file.points[index].lat!!, point.lat!!, 0.0)
+            assertEquals(file.points[index].lon!!, point.lon!!, 0.0)
         }
-        // The end of the track must not be extended or moved.
-        assertEquals(file.points.last().lat!!, reparsed.points.last().lat!!, 0.0)
-        assertEquals(file.points.last().lon!!, reparsed.points.last().lon!!, 0.0)
+        // The off-reference tail is also placed on the reference.
+        val projection = reference.nearest(reparsed.points.last().lat!!, reparsed.points.last().lon!!, 50.0)
+        assertNotNull("repaired tail must lie on the reference", projection)
     }
 
     private fun valuesOf(file: GpxFile, tag: String): List<String?> =

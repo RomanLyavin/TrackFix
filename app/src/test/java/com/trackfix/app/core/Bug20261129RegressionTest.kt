@@ -35,9 +35,10 @@ class Bug20261129RegressionTest {
         val result = repair(followReference = true)
         val output = GpxCodec.parse(result.outputBytes)
 
-        assertEquals(5270, result.stats.totalPoints)
-        assertEquals(5270, output.points.size)
-        assertEquals(sourceTimes, output.points.mapNotNull { it.time })
+        assertEquals(5270 + result.stats.insertedPoints, result.stats.totalPoints)
+        assertEquals(result.stats.totalPoints, output.points.size)
+        assertTrue("long gaps get intermediate points", result.stats.insertedPoints > 0)
+        assertPreservedTimes(sourceTimes, output)
         assertEquals(0, result.stats.unresolvedPoints)
         assertEquals(24812.090058276273, result.referenceLengthMeters, 0.01)
 
@@ -56,6 +57,7 @@ class Bug20261129RegressionTest {
             )
         }
         assertTrue("max step $maxStep m must not bridge a whole GPS gap", maxStep < 50.0)
+        assertSpeedsWithin45(output)
     }
 
     @Test
@@ -65,12 +67,36 @@ class Bug20261129RegressionTest {
         val result = repair(followReference = false)
         val output = GpxCodec.parse(result.outputBytes)
 
-        assertEquals(5270, result.stats.totalPoints)
-        assertEquals(5270, output.points.size)
-        assertEquals(sourceTimes, output.points.mapNotNull { it.time })
-        assertTrue(
-            "normal distance ${result.stats.distanceAfter} must stay below the reference",
-            result.stats.distanceAfter < result.referenceLengthMeters * 0.85
-        )
+        assertEquals(5270 + result.stats.insertedPoints, result.stats.totalPoints)
+        assertEquals(result.stats.totalPoints, output.points.size)
+        assertPreservedTimes(sourceTimes, output)
+        assertTrue("normal distance ${result.stats.distanceAfter} stays close to reference",
+            result.stats.distanceAfter >= result.referenceLengthMeters * 0.9 &&
+                result.stats.distanceAfter <= result.referenceLengthMeters * 1.1)
+        assertSpeedsWithin45(output)
+    }
+
+    private fun assertPreservedTimes(sourceTimes: List<java.time.Instant>, output: GpxFile) {
+        val outputTimes = output.points.mapNotNull { it.time }
+        var cursor = 0
+        for (time in sourceTimes) {
+            var found = -1
+            for (index in cursor until outputTimes.size) {
+                if (outputTimes[index] == time) { found = index; break }
+            }
+            assertTrue("source time $time must be preserved in order", found >= 0)
+            cursor = found + 1
+        }
+    }
+
+    private fun assertSpeedsWithin45(output: GpxFile) {
+        for (index in 1 until output.points.size) {
+            val previous = output.points[index - 1]
+            val current = output.points[index]
+            val seconds = SourceDistance.secondsBetween(previous.time, current.time) ?: continue
+            if (seconds <= 0.0) continue
+            val meters = Geo.distanceMeters(previous.lat!!, previous.lon!!, current.lat!!, current.lon!!)
+            assertTrue("speed ${meters / seconds * 3.6} km/h", meters / seconds <= 45.0 / 3.6 + 1e-6)
+        }
     }
 }

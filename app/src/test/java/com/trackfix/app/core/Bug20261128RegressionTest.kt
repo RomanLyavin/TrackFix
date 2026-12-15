@@ -35,9 +35,9 @@ class Bug20261128RegressionTest {
         val result = repair(followReference = true)
         val output = GpxCodec.parse(result.outputBytes)
 
-        assertEquals(1269, result.stats.totalPoints)
-        assertEquals(1269, output.points.size)
-        assertEquals(sourceTimes, output.points.mapNotNull { it.time })
+        assertEquals(1269 + result.stats.insertedPoints, result.stats.totalPoints)
+        assertEquals(result.stats.totalPoints, output.points.size)
+        assertPreservedTimes(sourceTimes, output)
         assertEquals(0, result.stats.unresolvedPoints)
         assertEquals(5328.274132276553, result.referenceLengthMeters, 0.01)
 
@@ -57,12 +57,26 @@ class Bug20261128RegressionTest {
             output.points.first().lat!!, output.points.first().lon!!,
             referencePoints.first().lat!!, referencePoints.first().lon!!
         )
+        val referenceLast = referencePoints.last()
         val finishGap = Geo.distanceMeters(
             output.points.last().lat!!, output.points.last().lon!!,
-            referencePoints.first().lat!!, referencePoints.first().lon!!
+            referenceLast.lat!!, referenceLast.lon!!
         )
         assertTrue("start $firstGap m from the reference start", firstGap < 0.01)
-        assertTrue("finish $finishGap m from the reference start", finishGap < 0.01)
+        assertTrue("finish $finishGap m from the reference finish", finishGap < 0.01)
+    }
+
+    private fun assertPreservedTimes(sourceTimes: List<java.time.Instant>, output: GpxFile) {
+        val outputTimes = output.points.mapNotNull { it.time }
+        var cursor = 0
+        for (time in sourceTimes) {
+            var found = -1
+            for (index in cursor until outputTimes.size) {
+                if (outputTimes[index] == time) { found = index; break }
+            }
+            assertTrue("source time $time must be preserved in order", found >= 0)
+            cursor = found + 1
+        }
     }
 
     @Test
@@ -72,8 +86,8 @@ class Bug20261128RegressionTest {
         val result = repair(followReference = false)
         val output = GpxCodec.parse(result.outputBytes)
 
-        assertEquals(1269, result.stats.totalPoints)
-        assertEquals(1269, output.points.size)
-        assertEquals(sourceTimes, output.points.mapNotNull { it.time })
+        assertEquals(1269 + result.stats.insertedPoints, result.stats.totalPoints)
+        assertEquals(result.stats.totalPoints, output.points.size)
+        assertPreservedTimes(sourceTimes, output)
     }
 }

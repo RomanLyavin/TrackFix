@@ -1,44 +1,15 @@
-package com.trackfix.app.core
+﻿package com.trackfix.app.core
 
-import java.time.Duration
 import java.time.Instant
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-
-private const val FROZEN_MAX_MOVE_METERS = 0.5
-private const val FROZEN_MIN_SENSOR_DISTANCE_METERS = 20.0
-private const val TRANSITION_DISTANCE_WEIGHT = 1.0
-private const val CANDIDATE_DISTANCE_WEIGHT = 2.0
-private const val PHASE_TOLERANCE_METERS = 120.0
-private const val PHASE_WEIGHT = 0.1
-private const val FIRST_POINT_SEARCH_RADIUS_METERS = 600.0
-private const val DISTANCE_ALIGNMENT_CAP_METERS = 50.0
-private const val DISTANCE_ALIGNMENT_PHASE_STEPS = 200
-// A long, smooth run away from the reference is a real detour, not a glitch.
-// Only short shifted runs may be flattened onto the reference in normal mode.
-private const val MAX_REPAIRED_FAR_RUN_POINTS = 60
-// A gap block whose filled points cover less than this fraction of the
-// distance the activity should cover during the gap is a false "rounded
-// lap": the repair collapsed the gap onto a single spot.
-private const val COLLAPSED_FILL_RATIO = 0.1
+import kotlin.math.sign
 
 data class FixSettings(
     val maxDeviationMeters: Double = 30.0,
     val fillMissingElevation: Boolean = true,
-    /**
-     * "Follow the reference": every coordinate is taken from the reference
-     * route, while time, elevation and all sensor values stay as in the source
-     * file. The position along the reference comes from the same alignment the
-     * regular repair uses, so repeated laps and self-crossings stay on the
-     * correct branch.
-     */
     val followReference: Boolean = false,
-    /**
-     * Drop pause points before any calculation and from the output. A point is
-     * a pause when the file has cadence data and both speed and cadence are
-     * unusable there (see [PauseFilter]).
-     */
     val detectPauses: Boolean = false
 )
 
@@ -73,11 +44,6 @@ data class FixStats(
     val pauseSecondsExcluded: Long = 0
 )
 
-/**
- * A new track point that must be inserted after an existing source point.
- * Used only when a recording has long gaps and the route would otherwise be
- * drawn as a straight chord across the reference loop.
- */
 data class InsertedPoint(
     val afterIndex: Int,
     val lat: Double,
@@ -97,48 +63,50 @@ class FixResult(
     val inserted: List<InsertedPoint> = emptyList()
 )
 
-private data class PathChoice(
-    val pathIndex: Int,
-    val direction: Int,
-    val length: Double,
-    val start: Projection,
-    val end: Projection
+private data class Route(
+    val vertices: List<RefVertex>,
+    val cumulative: DoubleArray,
+    val totalLength: Double,
+    val closed: Boolean
 )
 
-/**
- * Continuous position of every source point along the reference. The raw
- * nearest projection is ambiguous when the reference passes the same place
- * more than once (a loop, several laps, or a self-crossing). The alignment
- * below follows the source distance and continuity instead, so a point is
- * assigned to the correct lap even when another lap is geometrically closer.
- */
-private data class ProgressAlignment(
-    val s: Array<Double?>,
-    val pathIndex: IntArray,
-    val direction: Int,
-    val scale: Double
+private data class LocalProjection(
+    val u: Double,
+    val distance: Double,
+    val lat: Double,
+    val lon: Double
 )
 
-private data class DirectionAlignment(
-    val progress: DoubleArray,
-    val direction: Int,
-    val cost: Double
+private data class GapPoint(
+    val afterIndex: Int,
+    var lat: Double,
+    var lon: Double,
+    var ele: Double?,
+    val time: Instant,
+    val u: Double
 )
 
-/**
- * Global linear alignment between the recorder's travelled distance and the
- * reference. It is deliberately simple: one phase and one scale for the whole
- * track. That is enough to keep every point on the correct branch of a loop,
- * while local candidate projection can still refine the position.
- */
-private data class DistanceAlignment(
-    val phase: Double,
-    val scale: Double,
-    val firstDistance: Double
-) {
-    fun progressAt(sourceDistance: Double): Double =
-        phase + (sourceDistance - firstDistance) * scale
-}
+private data class Hypothesis(
+    val kind: String,
+    val u: DoubleArray,
+    val waypoint: BooleanArray,
+    val waypointDist: DoubleArray,
+    val waypoints: Int,
+    val v: Double,
+    val seedIndex: Int,
+    val seedS: Double,
+    val dir: Int,
+    var score: Double = waypoints.toDouble()
+)
+
+private data class SeqPoint(
+    var lat: Double,
+    var lon: Double,
+    var u: Double,
+    val t: Long,
+    val orig: Int,
+    val ins: Int
+)
 
 class TrackFixer(
     private val reference: ReferencePath,
@@ -146,1970 +114,1158 @@ class TrackFixer(
     private val activityType: String? = null,
     private val speedLimitMetersPerSecond: Double? = null
 ) {
-    /**
-     * Follow-reference mode cannot insert points, so a long unrecorded interval
-     * must not become one chord across the reference: that cuts off all the
-     * bends and makes the result much shorter than the route. Cap each step to
-     * about five average sampling steps; the exact global scale then spreads
-     * the bounded prefix over the whole reference.
-     */
-    private fun boundedPrefixMeters(prefix: DoubleArray, totalLength: Double): DoubleArray {
-        if (!totalLength.isFinite() || totalLength <= 1.0 || prefix.size < 2) return prefix
-        val cap = maxOf(10.0, 5.0 * totalLength / (prefix.size - 1))
-        val result = DoubleArray(prefix.size)
-        result[0] = prefix[0]
-        for (i in 1 until prefix.size) {
-            val delta = (prefix[i] - prefix[i - 1]).coerceIn(0.0, cap)
-            result[i] = result[i - 1] + delta
+    private val threshold: Double get() = settings.maxDeviationMeters.coerceIn(1.0, 500.0)
+
+    fun fix(input: List<TrackPoint>): FixResult {
+        val n = input.size
+        if (n == 0) {
+            return FixResult(
+                lat = emptyArray(), lon = emptyArray(), ele = emptyArray(),
+                coordinateChanged = BooleanArray(0), elevationFilled = BooleanArray(0),
+                stats = FixStats(
+                    0, 0, 0, 0, 0, 0, 0.0, false, 0.0, 0.0, 0.0, 0.0
+                ),
+                warnings = setOf(FixWarning.NOTHING_TO_FIX)
+            )
         }
+        val cycling = isCycling(activityType, input)
+        val speedLimitStats = speedLimitMetersPerSecond?.takeIf { it > 0.0 }
+            ?: SpeedLimit.maxMetersPerSecond(input, activityType)
+        return if (settings.followReference) {
+            followByReference(input, cycling, speedLimitStats)
+        } else {
+            if (reference.paths.size == 1) {
+                repairSinglePath(input, reference.paths[0], cycling, speedLimitStats)
+            } else {
+                repairMultiPath(input, speedLimitStats)
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Geometry helpers
+    // -----------------------------------------------------------------------
+
+    private fun buildRoute(path: RefPath): Route {
+        val vertices = ArrayList<RefVertex>(path.vertices.size + 1)
+        vertices.addAll(path.vertices)
+        val cumulative = ArrayList<Double>(path.cumulative.size + 1)
+        for (v in path.cumulative) cumulative.add(v)
+        if (path.closed && vertices.size > 1) {
+            val first = vertices.first()
+            val last = vertices.last()
+            val gap = Geo.distanceMeters(last.lat, last.lon, first.lat, first.lon)
+            vertices.add(RefVertex(first.lat, first.lon, first.ele))
+            cumulative.add(cumulative.last() + gap)
+        }
+        return Route(vertices, cumulative.toDoubleArray(), cumulative.last(), path.closed)
+    }
+
+    private fun sampleRoute(route: Route, u: Double, wrap: Boolean = route.closed): RefVertex? {
+        val vertices = route.vertices
+        val cumulative = route.cumulative
+        val total = route.totalLength
+        if (vertices.isEmpty()) return null
+        if (vertices.size == 1 || total <= 1e-9) return vertices[0]
+        val s = if (wrap) ((u % total) + total) % total else u.coerceIn(0.0, total)
+        var low = 0
+        var high = vertices.size - 1
+        while (low + 1 < high) {
+            val mid = (low + high) / 2
+            if (cumulative[mid] <= s) low = mid else high = mid
+        }
+        val start = cumulative[low]
+        val end = cumulative[low + 1]
+        val t = if (end - start <= 1e-9) 0.0 else ((s - start) / (end - start)).coerceIn(0.0, 1.0)
+        val a = vertices[low]
+        val b = vertices[low + 1]
+        val ele = when {
+            a.ele != null && b.ele != null -> a.ele + (b.ele - a.ele) * t
+            a.ele != null -> a.ele
+            else -> b.ele
+        }
+        return RefVertex(a.lat + (b.lat - a.lat) * t, a.lon + (b.lon - a.lon) * t, ele)
+    }
+
+    private fun projectNear(
+        route: Route,
+        u: Double,
+        lat: Double,
+        lon: Double,
+        tol: Double
+    ): LocalProjection? {
+        val total = route.totalLength
+        val cum = route.cumulative
+        val verts = route.vertices
+        val lastSeg = verts.size - 2
+        if (lastSeg < 0) return null
+        var best: LocalProjection? = null
+
+        fun evalSegment(idx: Int, shift: Double, lo: Double, hi: Double) {
+            val a = verts[idx]
+            val b = verts[idx + 1]
+            val segStart = cum[idx] + shift
+            val segLen = cum[idx + 1] - cum[idx]
+            if (segLen <= 1e-9) return
+            val from = max(segStart, lo)
+            val to = min(segStart + segLen, hi)
+            if (to < from) return
+            val p = Geo.projectOnSegment(lat, lon, a.lat, a.lon, b.lat, b.lon)
+            val tMin = (from - segStart) / segLen
+            val tMax = (to - segStart) / segLen
+            val t = p.t.coerceIn(tMin, tMax)
+            val projLat = a.lat + (b.lat - a.lat) * t
+            val projLon = a.lon + (b.lon - a.lon) * t
+            val dist = if (t == p.t) p.distance else Geo.distanceMeters(lat, lon, projLat, projLon)
+            val sGlobal = segStart + t * segLen
+            val current = best
+            if (current == null || dist < current.distance) {
+                best = LocalProjection(sGlobal, dist, projLat, projLon)
+            }
+        }
+
+        if (!route.closed) {
+            val a = max(0.0, u - tol)
+            val b = min(total, u + tol)
+            if (b < a) return null
+            var lo = 0
+            var hi = lastSeg
+            while (lo < hi) {
+                val mid = (lo + hi) / 2
+                if (cum[mid + 1] < a) lo = mid + 1 else hi = mid
+            }
+            var idx = lo
+            while (idx <= lastSeg && cum[idx] <= b) {
+                evalSegment(idx, 0.0, a, b)
+                idx++
+            }
+        } else {
+            val a = u - tol
+            val b = u + tol
+            val kStart = kotlin.math.floor(a / total).toInt()
+            val kEnd = kotlin.math.floor(b / total).toInt()
+            for (k in kStart..kEnd) {
+                val shift = k * total
+                val la = max(a - shift, 0.0)
+                val lb = min(b - shift, total)
+                if (lb < la) continue
+                var lo = 0
+                var hi = lastSeg
+                while (lo < hi) {
+                    val mid = (lo + hi) / 2
+                    if (cum[mid + 1] < la) lo = mid + 1 else hi = mid
+                }
+                var idx = lo
+                while (idx <= lastSeg && cum[idx] <= lb) {
+                    evalSegment(idx, shift, a, b)
+                    idx++
+                }
+            }
+        }
+        return best
+    }
+
+    private fun sampleReferenceOnePass(s: Double): RefVertex? {
+        var offset = 0.0
+        val last = reference.paths.size - 1
+        for (index in reference.paths.indices) {
+            val path = reference.paths[index]
+            if (s <= offset + path.totalLength || index == last) {
+                val local = (s - offset).coerceIn(0.0, path.totalLength)
+                return path.pointAt(local, wrap = false)
+            }
+            offset += path.totalLength
+        }
+        return null
+    }
+
+    // -----------------------------------------------------------------------
+    // Small helpers
+    // -----------------------------------------------------------------------
+
+    private fun timeMs(point: TrackPoint): Long? = point.time?.toEpochMilli()
+
+    private fun secondsBetween(aMs: Long?, bMs: Long?): Double? {
+        if (aMs == null || bMs == null) return null
+        return (bMs - aMs) / 1000.0
+    }
+
+    private fun hasCoordinates(point: TrackPoint): Boolean = point.hasCoordinates
+
+    private fun distanceOfPoints(points: List<TrackPoint>): Double {
+        var total = 0.0
+        for (i in 1 until points.size) {
+            val a = points[i - 1]
+            val b = points[i]
+            if (!a.hasCoordinates || !b.hasCoordinates) continue
+            total += Geo.distanceMeters(a.lat!!, a.lon!!, b.lat!!, b.lon!!)
+        }
+        return total
+    }
+
+    private fun maxConsecutiveDistance(points: List<TrackPoint>): Double {
+        var maximum = 0.0
+        for (i in 1 until points.size) {
+            val a = points[i - 1]
+            val b = points[i]
+            if (!a.hasCoordinates || !b.hasCoordinates) continue
+            maximum = max(maximum, Geo.distanceMeters(a.lat!!, a.lon!!, b.lat!!, b.lon!!))
+        }
+        return maximum
+    }
+
+    private fun distanceWithInserted(
+        lat: Array<Double?>,
+        lon: Array<Double?>,
+        inserted: List<InsertedPoint>
+    ): Double {
+        if (inserted.isEmpty()) {
+            var total = 0.0
+            for (i in 1 until lat.size) {
+                val aLat = lat[i - 1] ?: continue
+                val aLon = lon[i - 1] ?: continue
+                val bLat = lat[i] ?: continue
+                val bLon = lon[i] ?: continue
+                total += Geo.distanceMeters(aLat, aLon, bLat, bLon)
+            }
+            return total
+        }
+        val byAfter = inserted.groupBy { it.afterIndex }
+        var total = 0.0
+        var prevLat: Double? = null
+        var prevLon: Double? = null
+        fun addPoint(pLat: Double?, pLon: Double?) {
+            if (pLat == null || pLon == null) return
+            val aLat = prevLat
+            val aLon = prevLon
+            if (aLat != null && aLon != null) total += Geo.distanceMeters(aLat, aLon, pLat, pLon)
+            prevLat = pLat
+            prevLon = pLon
+        }
+        for (i in lat.indices) {
+            addPoint(lat[i], lon[i])
+            byAfter[i]?.forEach { addPoint(it.lat, it.lon) }
+        }
+        return total
+    }
+
+    private fun rawDistancePrefix(points: List<TrackPoint>): DoubleArray {
+        val n = points.size
+        val d = Array<Double?>(n) { points[it].cumulativeDistanceMeters }
+        val count = d.count { it != null }
+        if (count < 2) return derivedDistancePrefix(points, 30.0)
+        var prev = -1
+        for (i in 0 until n) {
+            val current = d[i]
+            if (current != null) {
+                if (prev >= 0 && i - prev > 1) {
+                    val prevValue = d[prev]!!
+                    for (k in prev + 1 until i) {
+                        d[k] = prevValue + (current - prevValue) * ((k - prev).toDouble() / (i - prev))
+                    }
+                }
+                prev = i
+            }
+        }
+        if (prev in 0 until n - 1) {
+            val prevTime = timeMs(points[prev])
+            val prevPrevTime = if (prev > 0) timeMs(points[prev - 1]) else null
+            val lastRate = if (prevTime != null && prevPrevTime != null && prevTime > prevPrevTime) {
+                (d[prev]!! - (d[prev - 1] ?: d[prev]!!)) / ((prevTime - prevPrevTime) / 1000.0)
+            } else 0.0
+            val base = d[prev]!!
+            for (k in prev + 1 until n) {
+                val t = timeMs(points[k])
+                val dt = if (t != null && prevTime != null) max(0.0, (t - prevTime) / 1000.0) else 0.0
+                d[k] = base + max(0.0, lastRate * dt)
+            }
+        }
+        val first = d[0]!!
+        return DoubleArray(n) { max(0.0, d[it]!! - first) }
+    }
+
+    private fun derivedDistancePrefix(points: List<TrackPoint>, limit: Double): DoubleArray {
+        val n = points.size
+        val raw = DoubleArray(n)
+        val has = BooleanArray(n)
+        val dts = DoubleArray(n)
+        for (i in 1 until n) {
+            val a = points[i - 1]
+            val b = points[i]
+            val dt = secondsBetween(timeMs(a), timeMs(b))
+            dts[i] = dt ?: 0.0
+            if (dt == null || dt <= 0.0) continue
+            var value: Double? = null
+            val da = a.cumulativeDistanceMeters
+            val db = b.cumulativeDistanceMeters
+            if (da != null && db != null) {
+                val dd = db - da
+                if (dd >= 0.0 && dd <= dt * limit) value = dd
+            }
+            if (value == null) {
+                val sa = a.speedMetersPerSecond
+                val sb = b.speedMetersPerSecond
+                val sp = when {
+                    sa != null && sb != null && sa >= 0.0 && sb >= 0.0 -> (sa + sb) / 2.0
+                    sa != null && sa >= 0.0 -> sa
+                    sb != null && sb >= 0.0 -> sb
+                    else -> null
+                }
+                if (sp != null && sp <= limit) value = sp * dt
+            }
+            if (value == null && a.hasCoordinates && b.hasCoordinates) {
+                val g = Geo.distanceMeters(a.lat!!, a.lon!!, b.lat!!, b.lon!!)
+                if (g <= dt * limit) value = g
+            }
+            if (value != null) {
+                raw[i] = value
+                has[i] = true
+            }
+        }
+        for (i in 1 until n) {
+            if (has[i]) continue
+            val dt = dts[i]
+            if (dt <= 0.0) continue
+            var p = -1
+            var q = -1
+            for (k in i - 1 downTo 1) {
+                if (has[k] && dts[k] > 0.0) { p = k; break }
+            }
+            for (k in i + 1 until n) {
+                if (has[k] && dts[k] > 0.0) { q = k; break }
+            }
+            var rate = 2.5
+            if (p >= 0 && q >= 0) rate = if (i - p <= q - i) raw[p] / dts[p] else raw[q] / dts[q]
+            else if (p >= 0) rate = raw[p] / dts[p]
+            else if (q >= 0) rate = raw[q] / dts[q]
+            if (!(rate > 0.0)) rate = 2.5
+            raw[i] = rate * dt
+            has[i] = true
+        }
+        val result = DoubleArray(n)
+        for (i in 1 until n) result[i] = result[i - 1] + raw[i]
         return result
     }
 
-    fun fix(input: List<TrackPoint>): FixResult {
+    private fun isCycling(activityType: String?, points: List<TrackPoint>): Boolean {
+        val type = activityType?.lowercase().orEmpty()
+        if (type.contains("bik") || type.contains("cycl") || type.contains("ride")) return true
+        if (type.contains("run") || type.contains("walk") || type.contains("hike")) return false
+        return SpeedLimit.medianMetersPerSecond(points) * 3.6 >= 15.0
+    }
+
+    private fun maxAllowedSpeedMetersPerSecond(cycling: Boolean): Double =
+        if (cycling) 100.0 / 3.6 else 45.0 / 3.6
+
+    // -----------------------------------------------------------------------
+    // Gap points
+    // -----------------------------------------------------------------------
+
+    private fun buildGapPoints(
+        points: List<TrackPoint>,
+        progress: DoubleArray,
+        fillElevation: Boolean,
+        sampleAt: (Double) -> RefVertex?
+    ): List<GapPoint> {
+        val inserted = ArrayList<GapPoint>()
+        for (i in 1 until points.size) {
+            val prev = points[i - 1]
+            val current = points[i]
+            if (prev.segmentIndex != current.segmentIndex) continue
+            val t0 = timeMs(prev) ?: continue
+            val t1 = timeMs(current) ?: continue
+            val dt = (t1 - t0) / 1000.0
+            if (dt < 15.0) continue
+            val du = progress[i] - progress[i - 1]
+            if (abs(du) < 30.0) continue
+            val count = min(2000, max(1, kotlin.math.floor(dt).toInt()))
+            for (step in 1..count) {
+                val frac = step.toDouble() / (count + 1)
+                val uu = progress[i - 1] + du * frac
+                val vertex = sampleAt(uu) ?: continue
+                if (!Geo.isValidCoordinate(vertex.lat, vertex.lon)) continue
+                val time = Instant.ofEpochMilli(t0 + Math.round((t1 - t0) * frac))
+                inserted.add(
+                    GapPoint(
+                        afterIndex = i - 1,
+                        lat = vertex.lat,
+                        lon = vertex.lon,
+                        ele = if (fillElevation) vertex.ele else null,
+                        time = time,
+                        u = uu
+                    )
+                )
+            }
+        }
+        return inserted
+    }
+
+    private fun makeStats(
+        totalPoints: Int,
+        fixedCoordinates: Int,
+        missingCoordinates: Int,
+        filledElevations: Int,
+        problemBlocks: Int,
+        unresolvedPoints: Int,
+        maxDeviationBefore: Double,
+        maxDeviationCapped: Boolean,
+        maxJumpBefore: Double,
+        distanceBefore: Double,
+        distanceAfter: Double,
+        speedLimit: Double,
+        reconstructedCoordinates: Int = 0,
+        insertedPoints: Int = 0
+    ): FixStats = FixStats(
+        totalPoints = totalPoints,
+        fixedCoordinates = fixedCoordinates,
+        missingCoordinates = missingCoordinates,
+        filledElevations = filledElevations,
+        problemBlocks = problemBlocks,
+        unresolvedPoints = unresolvedPoints,
+        maxDeviationBefore = maxDeviationBefore,
+        maxDeviationCapped = maxDeviationCapped,
+        maxJumpBefore = maxJumpBefore,
+        distanceBefore = distanceBefore,
+        distanceAfter = distanceAfter,
+        speedLimit = speedLimit,
+        reconstructedCoordinates = reconstructedCoordinates,
+        insertedPoints = insertedPoints
+    )
+
+    // -----------------------------------------------------------------------
+    // Mode A: follow the reference ("полностью из эталона")
+    // -----------------------------------------------------------------------
+
+    private fun followByReference(
+        input: List<TrackPoint>,
+        cycling: Boolean,
+        speedLimitStats: Double
+    ): FixResult {
         val n = input.size
         val lat = Array<Double?>(n) { input[it].lat }
         val lon = Array<Double?>(n) { input[it].lon }
         val ele = Array<Double?>(n) { input[it].ele }
         val coordinateChanged = BooleanArray(n)
         val elevationFilled = BooleanArray(n)
-        val speedReverted = BooleanArray(n)
         val warnings = mutableSetOf<FixWarning>()
+        val fillElevation = settings.fillMissingElevation
+        val totalLength = reference.totalLength
+        val valid = BooleanArray(n) { input[it].hasCoordinates }
+        val hasAnyCoordinate = valid.any { it }
+        val distanceBefore = distanceOfPoints(input)
+        val maxJumpBefore = maxConsecutiveDistance(input)
+        val d = rawDistancePrefix(input)
+        val totalD = d[n - 1] - d[0]
+        val times = LongArray(n) { timeMs(input[it]) ?: Long.MIN_VALUE }
+        val s = DoubleArray(n)
+        val allowedSpeed = maxAllowedSpeedMetersPerSecond(cycling)
 
-        if (n == 0) {
-            return FixResult(
-                lat = lat,
-                lon = lon,
-                ele = ele,
-                coordinateChanged = coordinateChanged,
-                elevationFilled = elevationFilled,
-                stats = FixStats(0, 0, 0, 0, 0, 0, 0.0, false, 0.0, 0.0, 0.0, 0.0),
-                warnings = setOf(FixWarning.NOTHING_TO_FIX)
-            )
+        var fallback = false
+        if (totalD > 1.0 && totalLength > 0.0) {
+            for (i in 0 until n) {
+                s[i] = totalLength * ((d[i] - d[0]) / totalD).coerceIn(0.0, 1.0)
+            }
+        } else {
+            fallback = true
         }
 
-        val valid = BooleanArray(n) { input[it].hasCoordinates }
-        val missing = BooleanArray(n) { !valid[it] }
-        val threshold = settings.maxDeviationMeters.coerceIn(1.0, 500.0)
-        val searchRadius = max(300.0, threshold * 4.0)
-        val distanceBefore = distanceOf(lat, lon)
-        val maxJumpBefore = maxConsecutiveDistance(lat, lon, valid)
+        fun checkTooFast(): Boolean {
+            for (i in 1 until n) {
+                val t0 = times[i - 1].takeIf { it != Long.MIN_VALUE }
+                val t1 = times[i].takeIf { it != Long.MIN_VALUE }
+                val dt = secondsBetween(t0, t1) ?: continue
+                if (dt <= 0.0) continue
+                val a = sampleReferenceOnePass(s[i - 1]) ?: continue
+                val b = sampleReferenceOnePass(s[i]) ?: continue
+                val meters = Geo.distanceMeters(a.lat, a.lon, b.lat, b.lon)
+                if (meters / dt > allowedSpeed + 1e-9) return true
+            }
+            return false
+        }
 
-        val nearest = arrayOfNulls<Projection>(n)
-        val deviation = DoubleArray(n) { Double.POSITIVE_INFINITY }
+        if (!fallback && checkTooFast()) fallback = true
+        if (fallback) {
+            val weights = DoubleArray(n)
+            var totalMoving = 0.0
+            for (i in 1 until n) {
+                val t0 = times[i - 1].takeIf { it != Long.MIN_VALUE }
+                val t1 = times[i].takeIf { it != Long.MIN_VALUE }
+                val dt = secondsBetween(t0, t1) ?: continue
+                if (dt <= 0.0) continue
+                val dd = d[i] - d[i - 1]
+                val stationary = dt >= 15.0 && abs(dd) <= 1.0
+                val weight = if (stationary) 0.0 else dt
+                weights[i] = weight
+                totalMoving += weight
+            }
+            if (totalMoving > 0.0) {
+                var acc = 0.0
+                s[0] = 0.0
+                for (i in 1 until n) {
+                    acc += weights[i]
+                    s[i] = totalLength * (acc / totalMoving)
+                }
+            } else {
+                val t0 = times[0].takeIf { it != Long.MIN_VALUE }
+                val tEnd = times[n - 1].takeIf { it != Long.MIN_VALUE }
+                for (i in 0 until n) {
+                    val t = times[i].takeIf { it != Long.MIN_VALUE }
+                    s[i] = if (t0 != null && tEnd != null && t != null && tEnd > t0) {
+                        totalLength * ((t - t0).toDouble() / (tEnd - t0)).coerceIn(0.0, 1.0)
+                    } else 0.0
+                }
+            }
+        }
+
+        var changedCount = 0
+        var missingPlaced = 0
+        for (i in 0 until n) {
+            val vertex = sampleReferenceOnePass(s[i]) ?: continue
+            if (!Geo.isValidCoordinate(vertex.lat, vertex.lon)) continue
+            val changed = !valid[i] ||
+                abs((lat[i] ?: 0.0) - vertex.lat) > 1e-9 ||
+                abs((lon[i] ?: 0.0) - vertex.lon) > 1e-9
+            if (!valid[i]) missingPlaced++
+            lat[i] = vertex.lat
+            lon[i] = vertex.lon
+            coordinateChanged[i] = changed
+            if (changed) changedCount++
+            if (fillElevation && ele[i] == null && vertex.ele != null) {
+                ele[i] = vertex.ele
+                elevationFilled[i] = true
+            }
+        }
+
+        val inserted = buildGapPoints(input, s, fillElevation) { sampleReferenceOnePass(it) }
+            .map { InsertedPoint(it.afterIndex, it.lat, it.lon, it.ele, it.time) }
+
+        var maxDeviationBefore = 0.0
+        var maxDeviationCapped = false
+        val searchRadius = max(300.0, threshold * 4.0)
         for (i in 0 until n) {
             if (!valid[i]) continue
-            val projection = reference.nearest(lat[i]!!, lon[i]!!, searchRadius)
-            nearest[i] = projection
-            if (projection != null) deviation[i] = projection.distance
-        }
-
-        val speeds = ArrayList<Double>()
-        val spacings = ArrayList<Double>()
-        for (i in 1 until n) {
-            if (!valid[i - 1] || !valid[i]) continue
-            val distance = Geo.distanceMeters(
-                lat[i - 1]!!, lon[i - 1]!!, lat[i]!!, lon[i]!!
-            )
-            if (distance < 5000.0) {
-                spacings.add(distance)
-                val seconds = secondsBetween(input[i - 1].time, input[i].time)
-                if (seconds != null && seconds > 0.0 && distance > 0.5) {
-                    val speed = distance / seconds
-                    if (speed < 60.0) speeds.add(speed)
-                }
-            }
-        }
-        val medianSpeed = Geo.median(speeds) ?: 3.0
-        val speedLimit = (medianSpeed * 3.0).coerceIn(10.0, 45.0)
-        val medianSpacing = Geo.median(spacings.filter { it > 0.5 }) ?: 5.0
-        // Distance actually travelled according to the source sensors. It is
-        // used to spread a repaired block along the reference in the same
-        // proportion as the original intervals (fast/slow blocks stay
-        // distinguishable), instead of using a single average speed.
-        val sourceFallbackSpeed = SourceDistance.medianSpeed(input)
-            ?.takeIf { it > 0.0 } ?: medianSpeed
-        val sourcePrefix = SourceDistance.prefixMeters(input, sourceFallbackSpeed)
-        val referenceLengthForMapping = if (reference.paths.size == 1) {
-            reference.paths[0].totalLength
-        } else {
-            reference.totalLength
-        }
-        val followPrefix = if (settings.followReference) {
-            boundedPrefixMeters(sourcePrefix, referenceLengthForMapping)
-        } else {
-            sourcePrefix
-        }
-        val sourceLength = sourcePrefix.last() - sourcePrefix.first()
-        // The distance alignment is only meaningful when the recording covers
-        // roughly the same route length as the reference. A clean track that
-        // deliberately covers just a part of the reference (or several times
-        // its length) would otherwise have every point flagged as a branch
-        // mismatch and rewritten.
-        val sourceToReferenceRatio = if (reference.paths.size == 1 &&
-            reference.paths[0].totalLength > 1.0
-        ) {
-            sourceLength / reference.paths[0].totalLength
-        } else {
-            0.0
-        }
-        val distanceAlignment = if (reference.paths.size == 1) {
-            computeDistanceAlignment(input, valid, followPrefix, reference.paths[0])
-        } else {
-            null
-        }
-        val progressAlignment = computeProgress(
-            input, valid, followPrefix, medianSpeed, threshold
-        )
-
-        if (settings.followReference) {
-            return followReference(
-                input, valid, lat, lon, ele, coordinateChanged, elevationFilled,
-                warnings, progressAlignment, distanceAlignment, nearest, deviation,
-                followPrefix, threshold, distanceBefore, maxJumpBefore, speedLimit
-            )
-        }
-
-        val suspicious = BooleanArray(n)
-        for (i in 1 until n) {
-            if (!valid[i - 1] || !valid[i]) continue
-            val distance = Geo.distanceMeters(
-                lat[i - 1]!!, lon[i - 1]!!, lat[i]!!, lon[i]!!
-            )
-            if (distance < 10.0) continue
-            val seconds = secondsBetween(input[i - 1].time, input[i].time)
-            if (seconds == null || seconds <= 0.0) {
-                markFartherEndpoint(i - 1, i, deviation, suspicious)
+            val projection = reference.nearest(input[i].lat!!, input[i].lon!!, searchRadius)
+            if (projection == null) {
+                maxDeviationCapped = true
                 continue
             }
-            val speed = distance / seconds
-            if (speed > speedLimit) {
-                // A huge spike cannot be real movement. Mark both ends so a
-                // stale coordinate cannot survive just because it happens to
-                // lie on a different part of the route.
-                if (speed > 50.0) {
-                    suspicious[i - 1] = true
-                    suspicious[i] = true
-                } else {
-                    markFartherEndpoint(i - 1, i, deviation, suspicious)
-                }
-            }
+            maxDeviationBefore = max(maxDeviationBefore, projection.distance)
         }
 
-        val far = BooleanArray(n) { valid[it] && deviation[it] > threshold }
-        val farRunSize = IntArray(n)
-        var farStart = 0
-        while (farStart < n) {
-            if (!far[farStart]) {
-                farStart++
-                continue
-            }
-            var farEnd = farStart
-            while (farEnd + 1 < n && far[farEnd + 1]) farEnd++
-            val size = farEnd - farStart + 1
-            for (index in farStart..farEnd) farRunSize[index] = size
-            farStart = farEnd + 1
-        }
-
-        val allFrozenRanges = detectFrozenRuns(input, valid, nearest)
-        // An interior frozen segment inside a long off-reference section is
-        // part of that detour. Only a frozen segment on the route, or a lost
-        // tail that has no later GPS fix, may be reconstructed.
-        val frozenRanges = allFrozenRanges.filter { range ->
-            range.last == n - 1 ||
-                (deviation[range.first].isFinite() && deviation[range.first] <= threshold * 1.5)
-        }
-        val frozenFlag = BooleanArray(n)
-        for (range in frozenRanges) {
-            for (index in range) frozenFlag[index] = true
-        }
-        val bad = BooleanArray(n)
-
-        // A teleport produces a short shifted run. Keep repairing such runs as
-        // a whole; a much longer smooth run is a real detour and is left alone.
-        farStart = 0
-        while (farStart < n) {
-            if (!far[farStart]) {
-                farStart++
-                continue
-            }
-            var farEnd = farStart
-            while (farEnd + 1 < n && far[farEnd + 1]) farEnd++
-            if (farRunSize[farStart] <= MAX_REPAIRED_FAR_RUN_POINTS &&
-                (farStart..farEnd).any { suspicious[it] }
-            ) {
-                for (index in farStart..farEnd) bad[index] = true
-            }
-            farStart = farEnd + 1
-        }
-
-        for (i in 0 until n) {
-            if (missing[i]) bad[i] = true
-            // A speed spike alone is normal GPS noise when the point still lies
-            // on the reference. A long smooth run away from the reference is a
-            // real detour and must not be flattened because of one spike in it.
-            if (suspicious[i] && far[i] && farRunSize[i] <= MAX_REPAIRED_FAR_RUN_POINTS) {
-                bad[i] = true
-            }
-        }
-        // A point can lie a few centimetres from a parallel branch of a
-        // self-overlapping reference while the travelled distance shows that
-        // it belongs to another branch. Such a point is not "far" in metres,
-        // but keeping it would tear the track apart. Real detours farther than
-        // the deviation threshold are deliberately left alone.
-        // The distance alignment is only meaningful when the recording covers
-        // roughly the same route length as the reference. A clean track that
-        // deliberately covers just a part of the reference (or several times
-        // its length) would otherwise have every point flagged as a branch
-        // mismatch and rewritten.
-        if (distanceAlignment != null &&
-            reference.paths[0].closed &&
-            reference.paths[0].repeatLapCount <= 2 &&
-            sourceToReferenceRatio in 0.8..1.2
-        ) {
-            val path = reference.paths[0]
-            for (i in 0 until n) {
-                if (!valid[i] || missing[i]) continue
-                val projection = nearest[i] ?: continue
-                val predicted = distanceAlignment.progressAt(sourcePrefix[i])
-                var difference = abs(predicted - projection.s)
-                if (path.closed) {
-                    difference %= path.totalLength
-                    if (difference > path.totalLength * 0.5) {
-                        difference = path.totalLength - difference
-                    }
-                }
-                if (difference > max(threshold, 50.0) && deviation[i] <= threshold) {
-                    bad[i] = true
-                }
-            }
-        }
-        for (range in frozenRanges) {
-            for (index in range) bad[index] = true
-        }
-
-        // A run of points outside the reference is a glitch only when there is
-        // a speed spike at its edge. A smooth excursion that later rejoins the
-        // route can be a real detour and must not be flattened onto the
-        // reference. A track that simply continues beyond the end of the
-        // reference must not be "corrected" either.
-        var i = 0
-
-        // If one point of a teleport is marked, the entire shifted run must be
-        // replaced, otherwise a long broken line would remain in the file.
-        // A plain missing-coordinate block must not pull a neighbouring far
-        // run into the repair: that run can be a real offset/detour.
-        var changed = true
-        while (changed) {
-            changed = false
-            for (index in 0 until n) {
-                if (!bad[index]) continue
-                val glitch = suspicious[index] || frozenFlag[index]
-                if (!glitch && !missing[index]) continue
-
-                if (index > 0 && !bad[index - 1]) {
-                    val neighbor = index - 1
-                    // A missing block may absorb only a short far run (a
-                    // teleport-like glitch). A long shifted run next to a
-                    // missing prefix can be a real offset and must stay.
-                    if (far[neighbor] && farRunSize[neighbor] <= MAX_REPAIRED_FAR_RUN_POINTS) {
-                        bad[neighbor] = true
-                        changed = true
-                    }
-                }
-                if (index < n - 1 && !bad[index + 1]) {
-                    val neighbor = index + 1
-                    if (far[neighbor] && farRunSize[neighbor] <= MAX_REPAIRED_FAR_RUN_POINTS) {
-                        bad[neighbor] = true
-                        changed = true
-                    }
-                }
-            }
-        }
-
-        val blocks = ArrayList<IntRange>()
-        i = 0
-        while (i < n) {
-            if (!bad[i]) {
-                i++
-                continue
-            }
-            var j = i
-            while (j + 1 < n && bad[j + 1]) j++
-            blocks.add(i..j)
-            i = j + 1
-        }
-
-        val unresolvedFlags = BooleanArray(n)
-
-        for (block in blocks) {
-            val left = findAnchor(block.first - 1, -1, valid, deviation, threshold)
-                ?: if (block.last == n - 1) {
-                    findEdgeAnchor(block.first - 1, -1, valid, deviation, threshold)
-                } else {
-                    null
-                }
-            val right = findAnchor(block.last + 1, 1, valid, deviation, threshold)
-                ?: if (block.first == 0) {
-                    findEdgeAnchor(block.last + 1, 1, valid, deviation, threshold)
-                } else {
-                    null
-                }
-            val expected = expectedDistance(
-                block, input, left, right, medianSpeed, medianSpacing, sourcePrefix
-            )
-            val clampEdges = (block.first..block.last).any { frozenFlag[it] }
-
-            val repaired = when {
-                left != null && right != null -> repairBetween(
-                    block, left, right, expected, input, lat, lon, ele,
-                    coordinateChanged, elevationFilled, threshold, sourcePrefix,
-                    distanceAlignment, progressAlignment
-                )
-                left != null -> repairOneSide(
-                    block, left, 1, input, lat, lon, ele,
-                    coordinateChanged, elevationFilled, medianSpeed, medianSpacing,
-                    threshold, clampEdges, sourcePrefix, distanceAlignment,
-                    progressAlignment, frozenFlag
-                )
-                right != null -> repairOneSide(
-                    block, right, -1, input, lat, lon, ele,
-                    coordinateChanged, elevationFilled, medianSpeed, medianSpacing,
-                    threshold, clampEdges, sourcePrefix, distanceAlignment,
-                    progressAlignment, frozenFlag
-                )
-                else -> repairWithoutAnchors(
-                    block, input, lat, lon, ele, coordinateChanged, elevationFilled, threshold
-                )
-            }
-            if (!repaired) {
-                for (index in block) unresolvedFlags[index] = true
-            }
-        }
-
-        if (settings.fillMissingElevation) {
-            for (index in 0 until n) {
-                if (ele[index] != null || !Geo.isValidCoordinate(lat[index], lon[index])) continue
-                val projection = reference.nearest(
-                    lat[index]!!,
-                    lon[index]!!,
-                    max(100.0, threshold * 3.0)
-                ) ?: continue
-                if (projection.ele != null) {
-                    ele[index] = projection.ele
-                    elevationFilled[index] = true
-                }
-            }
-        }
-
-        // A repair must not introduce a sprint that the activity cannot
-        // contain. The reported "rounded lap" defect came from a long GPS gap
-        // where every missing point was placed at one spot: the track looked
-        // plausible locally, but its boundary jumps were 200-340 km/h. Revert
-        // only the changed points that create such an interval, leaving every
-        // correctly recorded point untouched.
-        val maxPlausibleSpeed = speedLimitMetersPerSecond?.takeIf { it > 0.0 }
-            ?: SpeedLimit.maxMetersPerSecond(input, activityType)
-        revertImplausibleSpeeds(
-            input, lat, lon, ele, coordinateChanged, elevationFilled,
-            speedReverted, maxPlausibleSpeed, deviation, threshold
-        )
-
-        // A gap that the repair filled collapsed onto a single spot (for
-        // example when the watch froze completely during the gap). That is
-        // a false "rounded lap": leave such a block missing instead of
-        // drawing a short chord across it.
-        revertCollapsedGapBlocks(
-            input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted
-        )
-
-        // Count and validate results.
-        var fixedCoordinates = 0
-        var missingCoordinates = 0
-        var unresolved = 0
-        val filledElevations = elevationFilled.count { it }
-        var leadingFixed = 0
-        var trailingFixed = 0
-        for (block in blocks) {
-            val changed = (block.first..block.last).count { coordinateChanged[it] }
-            if (block.first == 0) leadingFixed = changed
-            if (block.last == n - 1) trailingFixed = changed
-        }
-        for (index in 0 until n) {
-            if (coordinateChanged[index]) {
-                fixedCoordinates++
-                if (missing[index]) missingCoordinates++
-            }
-            if (bad[index]) {
-                val postValid = Geo.isValidCoordinate(lat[index], lon[index])
-                val postDeviation = if (postValid) {
-                    reference.nearest(lat[index]!!, lon[index]!!, max(threshold * 2.0, 100.0))?.distance
-                } else {
-                    null
-                }
-                if (!postValid || postDeviation == null || postDeviation > threshold * 1.5) {
-                    unresolvedFlags[index] = true
-                }
-            }
-            if (unresolvedFlags[index] && !speedReverted[index]) unresolved++
-        }
-
-        val maxDeviationBefore = deviation.filter { it.isFinite() }.maxOrNull() ?: 0.0
-        val maxDeviationCapped = deviation.any { !it.isFinite() }
-        val distanceAfter = distanceOf(lat, lon)
-
-        if (fixedCoordinates > n / 2 && n > 0) warnings.add(FixWarning.LARGE_CHANGES)
-        if (unresolved > 0) warnings.add(FixWarning.NO_REFERENCE_COVERAGE)
+        if (!hasAnyCoordinate) warnings.add(FixWarning.NO_GPS_RECONSTRUCTED)
+        if (changedCount > n / 2) warnings.add(FixWarning.LARGE_CHANGES)
         if (reference.paths.size > 1) warnings.add(FixWarning.REFERENCE_SEGMENTS)
-        if (blocks.isEmpty()) warnings.add(FixWarning.NOTHING_TO_FIX)
 
         return FixResult(
-            lat = lat,
-            lon = lon,
-            ele = ele,
+            lat = lat, lon = lon, ele = ele,
             coordinateChanged = coordinateChanged,
             elevationFilled = elevationFilled,
-            stats = FixStats(
-                totalPoints = n,
-                fixedCoordinates = fixedCoordinates,
-                missingCoordinates = missingCoordinates,
-                filledElevations = filledElevations,
-                problemBlocks = blocks.size,
-                unresolvedPoints = unresolved,
+            stats = makeStats(
+                totalPoints = n + inserted.size,
+                fixedCoordinates = changedCount,
+                missingCoordinates = missingPlaced,
+                filledElevations = elevationFilled.count { it },
+                problemBlocks = 0,
+                unresolvedPoints = 0,
                 maxDeviationBefore = maxDeviationBefore,
                 maxDeviationCapped = maxDeviationCapped,
                 maxJumpBefore = maxJumpBefore,
                 distanceBefore = distanceBefore,
-                distanceAfter = distanceAfter,
-                speedLimit = speedLimit,
-                frozenRuns = frozenRanges.size,
-                frozenCoordinates = frozenRanges.sumOf { it.last - it.first + 1 },
-                leadingFixed = leadingFixed,
-                trailingFixed = trailingFixed
+                distanceAfter = distanceWithInserted(lat, lon, inserted),
+                speedLimit = speedLimitStats,
+                reconstructedCoordinates = changedCount,
+                insertedPoints = inserted.size
             ),
-            warnings = warnings
+            warnings = warnings,
+            inserted = inserted
         )
     }
 
-    /**
-     * "Follow the reference" mode. The coordinate of every point is taken from
-     * the reference route; time, elevation and all sensor values stay exactly
-     * as they are in the source file.
-     *
-     * The position along the reference is not the plain nearest projection:
-     * that would jump between branches of a self-crossing route or between
-     * repeated laps. The same alignment the regular repair uses is applied
-     * instead, so the overlay stays continuous and on the correct lap.
-     */
-    private fun followReference(
+    // -----------------------------------------------------------------------
+    // Mode B: ordinary repair with reference priority
+    // -----------------------------------------------------------------------
+
+    private fun repairSinglePath(
         input: List<TrackPoint>,
-        valid: BooleanArray,
-        lat: Array<Double?>,
-        lon: Array<Double?>,
-        ele: Array<Double?>,
-        coordinateChanged: BooleanArray,
-        elevationFilled: BooleanArray,
-        warnings: MutableSet<FixWarning>,
-        progress: ProgressAlignment,
-        distanceAlignment: DistanceAlignment?,
-        nearest: Array<Projection?>,
-        deviation: DoubleArray,
-        sourcePrefix: DoubleArray,
-        threshold: Double,
-        distanceBefore: Double,
-        maxJumpBefore: Double,
-        speedLimit: Double
+        path: RefPath,
+        cycling: Boolean,
+        speedLimitStats: Double
     ): FixResult {
         val n = input.size
-        var changed = 0
-        var missingPlaced = 0
-        var unresolved = 0
+        val outLat = Array<Double?>(n) { input[it].lat }
+        val outLon = Array<Double?>(n) { input[it].lon }
+        val ele = Array<Double?>(n) { input[it].ele }
+        val coordinateChanged = BooleanArray(n)
+        val elevationFilled = BooleanArray(n)
+        val warnings = mutableSetOf<FixWarning>()
+        val fillElevation = settings.fillMissingElevation
+        val route = buildRoute(path)
+        val total = route.totalLength
+        val closed = route.closed
+        val valid = BooleanArray(n) { input[it].hasCoordinates }
+        val hasAnyCoordinate = valid.any { it }
+        val distanceBefore = distanceOfPoints(input)
+        val maxJumpBefore = maxConsecutiveDistance(input)
+        val maxSpeed = maxAllowedSpeedMetersPerSecond(cycling)
+        val d = derivedDistancePrefix(input, maxSpeed)
+        val totalD = d[n - 1] - d[0]
+        val baseScale = if (totalD > 1.0) total / totalD else 1.0
+        val times = LongArray(n) { timeMs(input[it]) ?: Long.MIN_VALUE }
+        val firstTime = times.firstOrNull { it != Long.MIN_VALUE }
+        val lastTime = times.lastOrNull { it != Long.MIN_VALUE }
+        val timeSpan = if (firstTime != null && lastTime != null && lastTime > firstTime) {
+            (lastTime - firstTime) / 1000.0
+        } else 1.0
+        val avgSpeed = totalD / max(1.0, timeSpan)
+        val plausibleSpeed = min(maxSpeed, max(6.0, avgSpeed * (if (cycling) 5.0 else 3.0)))
+        val progressLimit = min(
+            maxSpeed,
+            if (cycling) max(6.0, avgSpeed * 4.0) else max(3.5, avgSpeed * 1.8 + 1.0)
+        )
+        val snapRadius = min(250.0, max(80.0, threshold * 3.0))
+        val frozen = detectFrozenFlags(input, d, valid, times)
 
-        // Where the point belongs along the reference. The reference can pass
-        // the same place many times (repeated laps, a self-crossing), so the
-        // plain nearest projection is ambiguous and jumps by whole laps.
-        // GPS loss can make the recorded distance much shorter than the real
-        // route, so the source distance must not be used as a lower bound. What
-        // matters is the distance after the fix: it has to stay close to the
-        // reference. The upper source bound still protects short repeated loops
-        // from being compressed into a single pass of the reference.
-        val singlePath = reference.paths.size == 1
-        val firstPath = if (singlePath) reference.paths[0] else null
-        val totalSource = sourcePrefix.last() - sourcePrefix.first()
-        val sourceIsTooLong = firstPath != null &&
-            firstPath.totalLength > 1.0 &&
-            totalSource > firstPath.totalLength * 1.2
-
-        // Follow-reference mode takes the route from the reference, so one
-        // recording is mapped onto exactly one pass of it: from the start of
-        // the reference to its end, in the reference direction. Fitting the
-        // phase and direction to the (possibly sparse) GPS fixes is wrong here:
-        // a sparse recording can fit a reversed or rotated mapping and then
-        // covers only part of the route.
-        val alignmentPath = firstPath
-        val globalFirst = distanceAlignment != null && alignmentPath != null &&
-            !sourceIsTooLong
-        val effectiveAlignment = if (globalFirst && alignmentPath != null) {
-            DistanceAlignment(
-                phase = 0.0,
-                scale = alignmentPath.totalLength / totalSource,
-                firstDistance = sourcePrefix.first()
+        fun candidatesAt(index: Int): List<Projection> {
+            if (!valid[index]) return emptyList()
+            return reference.nearestCandidates(
+                input[index].lat!!, input[index].lon!!, max(300.0, threshold * 4.0), 64
             )
-        } else {
-            distanceAlignment
         }
 
-        val s = arrayOfNulls<Double>(n)
-        val pathOf = IntArray(n) { -1 }
-        if (globalFirst) {
-            val path = reference.paths[0]
-            for (index in 0 until n) {
-                s[index] = effectiveAlignment!!.progressAt(sourcePrefix[index])
-                pathOf[index] = 0
-            }
-        } else {
-            for (index in 0 until n) {
-                val aligned = progress.s[index]
-                if (aligned != null) {
-                    s[index] = aligned
-                    pathOf[index] = progress.pathIndex[index].coerceIn(0, reference.paths.size - 1)
+        fun runHypothesis(seedIndex: Int, seedS: Double, dir: Int): Hypothesis {
+            val u = DoubleArray(n) { Double.NaN }
+            val waypoint = BooleanArray(n)
+            val waypointDist = DoubleArray(n) { Double.POSITIVE_INFINITY }
+            var lastIdx = seedIndex
+            var lastU = seedS
+            var k = baseScale
+            val kSamples = ArrayList<Double>()
+            kSamples.add(baseScale); kSamples.add(baseScale); kSamples.add(baseScale)
+            var scaleIdx = seedIndex
+            var scaleU = seedS
+            var waypoints = 1
+            var lastMoveTime = 0.0
+            var lastMoveDist = 0.0
+            u[seedIndex] = seedS
+            waypoint[seedIndex] = true
+            val seedProj = reference.nearest(input[seedIndex].lat!!, input[seedIndex].lon!!, 300.0)
+            waypointDist[seedIndex] = seedProj?.distance ?: Double.POSITIVE_INFINITY
+            for (i in seedIndex + 1 until n) {
+                if (!valid[i] || frozen[i]) continue
+                val deltaD = max(0.0, d[i] - d[lastIdx])
+                val expectedMove = deltaD * k
+                val predicted = lastU + dir * expectedMove
+                val tol = when {
+                    expectedMove <= 40.0 -> max(25.0, 0.15 * expectedMove + 10.0)
+                    expectedMove <= 400.0 -> max(30.0, 0.25 * expectedMove)
+                    else -> max(60.0, 0.45 * expectedMove)
+                }
+                val proj = projectNear(route, predicted, input[i].lat!!, input[i].lon!!, tol)
+                val dtLast = secondsBetween(
+                    times[lastIdx].takeIf { it != Long.MIN_VALUE },
+                    times[i].takeIf { it != Long.MIN_VALUE }
+                )
+                val speedNeeded = if (dtLast != null && dtLast > 0.1 && proj != null) {
+                    dir * (proj.u - lastU) / dtLast
+                } else 0.0
+                val movesForward = proj != null &&
+                    (if (dir > 0) proj.u >= lastU - 1.0 else proj.u <= lastU + 1.0)
+                if (proj != null && proj.distance <= snapRadius && movesForward &&
+                    speedNeeded >= -0.05 &&
+                    !(dtLast != null && dtLast > 0.1 && speedNeeded > progressLimit * 1.05)
+                ) {
+                    val baseD = d[i] - d[scaleIdx]
+                    val dtScale = secondsBetween(
+                        times[scaleIdx].takeIf { it != Long.MIN_VALUE },
+                        times[i].takeIf { it != Long.MIN_VALUE }
+                    )
+                    if (baseD >= 10.0 && dtScale != null && dtScale > 0.3) {
+                        val kNew = dir * (proj.u - scaleU) / baseD
+                        val impliedSpeed = dir * (proj.u - scaleU) / dtScale
+                        if (kNew >= 0.3 && kNew <= 3.0 && impliedSpeed <= progressLimit * 1.05) {
+                            kSamples.add(kNew)
+                            if (kSamples.size > 7) kSamples.removeAt(0)
+                            k = kSamples.sorted()[kSamples.size / 2]
+                            scaleIdx = i
+                            scaleU = proj.u
+                        }
+                    }
+                    val moved = dir * (proj.u - lastU)
+                    if (dtLast != null && dtLast > 0.0) {
+                        lastMoveTime += dtLast
+                        lastMoveDist += moved
+                    }
+                    u[i] = proj.u
+                    waypoint[i] = true
+                    waypointDist[i] = proj.distance
+                    lastIdx = i
+                    lastU = proj.u
+                    waypoints++
                 }
             }
-            if (s.any { it != null }) {
-                val step = progress.scale * (if (progress.direction < 0) -1.0 else 1.0)
-                for (index in 1 until n) {
-                    if (s[index] != null || s[index - 1] == null) continue
-                    s[index] = s[index - 1]!! + (sourcePrefix[index] - sourcePrefix[index - 1]) * step
-                    pathOf[index] = pathOf[index - 1]
+            val v = if (lastMoveTime > 0.0) lastMoveDist / lastMoveTime else 3.0
+            return Hypothesis(
+                kind = "seed", u = u, waypoint = waypoint, waypointDist = waypointDist,
+                waypoints = waypoints, v = v, seedIndex = seedIndex, seedS = seedS, dir = dir
+            )
+        }
+
+        val firstValid = (0 until n).firstOrNull { valid[it] && !frozen[it] }
+            ?: valid.indexOfFirst { it }
+        val hypotheses = ArrayList<Hypothesis>()
+        // Nominal one-pass mapping by source distance.
+        run {
+            val u = DoubleArray(n) { (d[it] - d[0]) * baseScale }
+            var goodCount = 0
+            for (i in 0 until n) {
+                if (!valid[i]) continue
+                val vtx = sampleRoute(route, u[i], closed) ?: continue
+                if (Geo.distanceMeters(input[i].lat!!, input[i].lon!!, vtx.lat, vtx.lon) <= threshold) {
+                    goodCount++
                 }
-                for (index in n - 2 downTo 0) {
-                    if (s[index] != null || s[index + 1] == null) continue
-                    s[index] = s[index + 1]!! - (sourcePrefix[index + 1] - sourcePrefix[index]) * step
-                    pathOf[index] = pathOf[index + 1]
+            }
+            hypotheses.add(
+                Hypothesis(
+                    kind = "nominal", u = u, waypoint = BooleanArray(n),
+                    waypointDist = DoubleArray(n) { Double.POSITIVE_INFINITY },
+                    waypoints = goodCount, v = 3.0, seedIndex = -1, seedS = 0.0, dir = 1,
+                    score = goodCount.toDouble()
+                )
+            )
+        }
+        if (firstValid >= 0) {
+            val cands = candidatesAt(firstValid).filter { it.distance <= snapRadius }.take(10)
+            for (c in cands) {
+                for (dir in intArrayOf(1, -1)) {
+                    hypotheses.add(runHypothesis(firstValid, c.s, dir))
                 }
             }
         }
 
-        for (index in 0 until n) {
-            var position = s[index]
-            var pathIndex = pathOf[index]
-            if (position == null && effectiveAlignment != null) {
-                position = effectiveAlignment.progressAt(sourcePrefix[index])
-                pathIndex = 0
-            }
-            if (position == null) {
-                val projection = nearest[index] ?: continue
-                position = projection.s
-                pathIndex = projection.pathIndex
-            }
-            if (pathIndex < 0) {
-                unresolved++
+        val expectedSpan = if (closed) {
+            max(1, Math.round(totalD / total).toInt()) * total
+        } else {
+            if (totalD >= total * 0.8) total else totalD * baseScale
+        }
+        for (h in hypotheses) {
+            if (h.kind != "seed") {
+                h.score = h.waypoints.toDouble()
                 continue
             }
-            val path = reference.paths[pathIndex]
-            val vertex = path.pointAt(position, wrap = path.closed)
-            if (!Geo.isValidCoordinate(vertex.lat, vertex.lon)) {
-                unresolved++
-                continue
+            val wpIdx = (0 until n).filter { h.waypoint[it] }
+            val first = wpIdx.first()
+            val last = wpIdx.last()
+            val firstT = times[first].takeIf { it != Long.MIN_VALUE }
+            val t0 = times[0].takeIf { it != Long.MIN_VALUE }
+            val dtLead = if (firstT != null && t0 != null) (firstT - t0) / 1000.0 else 0.0
+            val dir = h.dir
+            var approxStart: Double
+            var approxEnd: Double
+            if (!closed && totalD >= total * 0.8) {
+                approxStart = if (dir > 0) 0.0 else total
+                approxEnd = if (dir > 0) total else 0.0
+            } else if (closed) {
+                approxStart = h.u[first] - dir * max(0.0, dtLead) * min(h.v, 6.0)
+                val passes = max(1, Math.round(totalD / total).toInt())
+                approxEnd = approxStart + dir * passes * total
+            } else {
+                approxStart = h.u[first] - dir * max(0.0, dtLead) * min(h.v, 6.0)
+                val lastT = times[last].takeIf { it != Long.MIN_VALUE }
+                val endT = times[n - 1].takeIf { it != Long.MIN_VALUE }
+                val dtTail = if (lastT != null && endT != null) (endT - lastT) / 1000.0 else 0.0
+                approxEnd = h.u[last] + dir * max(0.0, dtTail) * h.v
             }
-            if (!valid[index]) missingPlaced++
-            lat[index] = vertex.lat
-            lon[index] = vertex.lon
-            coordinateChanged[index] = true
-            changed++
-            if (settings.fillMissingElevation && ele[index] == null && vertex.ele != null) {
-                ele[index] = vertex.ele
-                elevationFilled[index] = true
+            val span = abs(approxEnd - approxStart)
+            val spanErr = abs(span - expectedSpan) / max(1.0, expectedSpan)
+            var boundaryPenalty = 0.0
+            if (!closed && totalD >= total * 0.8) {
+                val estStart = h.u[first] - dir * max(0.0, dtLead) * min(h.v, 8.0)
+                val expectedStart = if (dir > 0) 0.0 else total
+                boundaryPenalty = abs(max(0.0, estStart) - expectedStart) / total * 600.0
+            }
+            h.score = h.waypoints - spanErr * 100.0 - boundaryPenalty
+        }
+        hypotheses.sortByDescending { it.score }
+        var best = hypotheses.first()
+        var forceNominal = false
+        if (!closed && totalD > total * 1.2) forceNominal = true
+        if (!forceNominal && best.kind == "seed") {
+            var eligibleCount = 0
+            for (i in 0 until n) {
+                if (!valid[i] || frozen[i]) continue
+                if (reference.nearest(input[i].lat!!, input[i].lon!!, snapRadius) != null) {
+                    eligibleCount++
+                }
+            }
+            if (eligibleCount > 0 && best.waypoints < eligibleCount * 0.6) {
+                forceNominal = true
+            }
+        }
+        if (forceNominal) {
+            best = hypotheses.firstOrNull { it.kind == "nominal" } ?: best
+        }
+
+        val u = DoubleArray(n) { Double.NaN }
+        val waypoint = best.waypoint
+        if (best.kind == "nominal") {
+            for (i in 0 until n) u[i] = (d[i] - d[0]) * baseScale
+        } else {
+            for (i in 0 until n) {
+                if (!best.u[i].isNaN()) u[i] = best.u[i]
+            }
+            val wpIdx = (0 until n).filter { waypoint[it] }
+            val firstWp = wpIdx.first()
+            val lastWp = wpIdx.last()
+            val dir = best.dir
+            for (w in 0 until wpIdx.size - 1) {
+                val a = wpIdx[w]
+                val b = wpIdx[w + 1]
+                val ta = times[a].takeIf { it != Long.MIN_VALUE }
+                val tb = times[b].takeIf { it != Long.MIN_VALUE }
+                val dt = if (ta != null && tb != null) (tb - ta) / 1000.0 else 0.0
+                for (i in a + 1 until b) {
+                    val ti = times[i].takeIf { it != Long.MIN_VALUE }
+                    val frac = if (dt > 0.0 && ta != null && ti != null) {
+                        ((ti - ta) / 1000.0 / dt).coerceIn(0.0, 1.0)
+                    } else {
+                        ((i - a).toDouble() / (b - a)).coerceIn(0.0, 1.0)
+                    }
+                    u[i] = best.u[a] + (best.u[b] - best.u[a]) * frac
+                }
+            }
+            val tFirst = times[firstWp].takeIf { it != Long.MIN_VALUE }
+            val t0 = times[0].takeIf { it != Long.MIN_VALUE }
+            val uFirst = best.u[firstWp]
+            val dtLeadTotal = if (tFirst != null && t0 != null) (tFirst - t0) / 1000.0 else 0.0
+            val vLead = best.v
+            if (!closed && totalD >= total * 0.8) {
+                val startBoundary = if (dir > 0) 0.0 else total
+                for (i in 0 until firstWp) {
+                    val ti = times[i].takeIf { it != Long.MIN_VALUE }
+                    val frac = if (dtLeadTotal > 0.0 && taOk(t0, ti)) {
+                        ((ti!! - t0!!) / 1000.0 / dtLeadTotal).coerceIn(0.0, 1.0)
+                    } else 0.0
+                    u[i] = startBoundary + (uFirst - startBoundary) * frac
+                }
+            } else {
+                for (i in 0 until firstWp) {
+                    val ti = times[i].takeIf { it != Long.MIN_VALUE }
+                    val dtBack = if (ti != null && tFirst != null) (ti - tFirst) / 1000.0 else 0.0
+                    u[i] = uFirst + dir * dtBack * vLead
+                }
+            }
+            val tLast = times[lastWp].takeIf { it != Long.MIN_VALUE }
+            val tEnd = times[n - 1].takeIf { it != Long.MIN_VALUE }
+            val dtTailAll = if (tLast != null && tEnd != null) (tEnd - tLast) / 1000.0 else 0.0
+            var targetEnd: Double
+            if (closed) {
+                val passes = max(1, Math.round(totalD / total).toInt())
+                val targetLoop = u[0] + dir * passes * total
+                val need = dir * (targetLoop - best.u[lastWp])
+                targetEnd = if (dtTailAll > 0.2 && need > 0.0 && need / dtTailAll <= plausibleSpeed * 1.05) {
+                    targetLoop
+                } else {
+                    best.u[lastWp] + dir * max(0.0, dtTailAll) * best.v
+                }
+            } else if (totalD >= total * 0.8) {
+                val routeEnd = if (dir > 0) total else 0.0
+                val need = dir * (routeEnd - best.u[lastWp])
+                val expectedRemaining = max(0.0, dtTailAll) * best.v
+                targetEnd = when {
+                    need <= 0.0 -> best.u[lastWp] + dir * expectedRemaining
+                    expectedRemaining > need * 1.5 -> routeEnd
+                    else -> best.u[lastWp] + dir * expectedRemaining
+                }
+                targetEnd = if (dir > 0) min(total, targetEnd) else max(0.0, targetEnd)
+            } else {
+                targetEnd = best.u[lastWp] + dir * max(0.0, dtTailAll) * best.v
+            }
+            if (dtTailAll > 0.0) {
+                for (i in lastWp + 1 until n) {
+                    val ti = times[i].takeIf { it != Long.MIN_VALUE }
+                    val frac = if (ti != null && tLast != null) {
+                        ((ti - tLast) / 1000.0 / dtTailAll).coerceIn(0.0, 1.0)
+                    } else 0.0
+                    u[i] = best.u[lastWp] + (targetEnd - best.u[lastWp]) * frac
+                }
+            } else {
+                for (i in lastWp + 1 until n) u[i] = best.u[lastWp]
             }
         }
 
-        val filledElevations = elevationFilled.count { it }
-        val maxDeviationBefore = deviation.filter { it.isFinite() }.maxOrNull() ?: 0.0
-        val maxDeviationCapped = deviation.any { !it.isFinite() }
+        // Replace coordinates only where the source point differs from the
+        // reference sample (or has no GPS).
+        for (i in 0 until n) {
+            val vtx = sampleRoute(route, u[i], closed) ?: continue
+            if (!Geo.isValidCoordinate(vtx.lat, vtx.lon)) continue
+            if (valid[i] && !frozen[i]) {
+                val dist = Geo.distanceMeters(input[i].lat!!, input[i].lon!!, vtx.lat, vtx.lon)
+                if (dist <= threshold + 1e-6) continue
+            }
+            outLat[i] = vtx.lat
+            outLon[i] = vtx.lon
+        }
 
-        if (changed > n / 2 && n > 0) warnings.add(FixWarning.LARGE_CHANGES)
+        val inserted = buildGapPoints(input, u, fillElevation) { sampleRoute(route, it, closed) }
+
+        // Speed repair ("размазать" fast interval over slower neighbours).
+        val byIdx = inserted.withIndex().groupBy { it.value.afterIndex }
+        val seq = ArrayList<SeqPoint>(n + inserted.size)
+        for (i in 0 until n) {
+            seq.add(SeqPoint(outLat[i] ?: Double.NaN, outLon[i] ?: Double.NaN, u[i], times[i], i, -1))
+            byIdx[i]?.forEach { (insIdx, gp) ->
+                seq.add(SeqPoint(gp.lat, gp.lon, gp.u, gp.time.toEpochMilli(), -1, insIdx))
+            }
+        }
+        val maxSmoothPasses = min(20000, max(500, seq.size * 3))
+        for (pass in 0 until maxSmoothPasses) {
+            var fixedOne = false
+            for (k in 1 until seq.size) {
+                val prev = seq[k - 1]
+                val cur = seq[k]
+                val dt = (cur.t - prev.t) / 1000.0
+                if (dt <= 0.0) continue
+                val meters = if (prev.lat.isNaN() || prev.lon.isNaN() || cur.lat.isNaN() || cur.lon.isNaN()) {
+                    0.0
+                } else {
+                    Geo.distanceMeters(prev.lat, prev.lon, cur.lat, cur.lon)
+                }
+                if (meters / dt <= maxSpeed) continue
+                var lw = max(0, k - 2)
+                var rw = min(seq.size - 1, k + 1)
+                if (rw - lw < 2) {
+                    if (rw < seq.size - 1) rw++ else if (lw > 0) lw--
+                }
+                fun windowSpeed(): Double {
+                    val wdt = (seq[rw].t - seq[lw].t) / 1000.0
+                    return abs(seq[rw].u - seq[lw].u) / max(0.001, wdt)
+                }
+                var guard = 0
+                while (windowSpeed() > maxSpeed * 0.92 && guard++ < seq.size) {
+                    val leftOk = lw > 0
+                    val rightOk = rw < seq.size - 1
+                    if (!leftOk && !rightOk) break
+                    var left = false
+                    if (leftOk && rightOk) {
+                        val dtL = (seq[lw].t - seq[lw - 1].t) / 1000.0
+                        val dtR = (seq[rw + 1].t - seq[rw].t) / 1000.0
+                        val spL = if (dtL > 0.0) abs(seq[lw].u - seq[lw - 1].u) / dtL else Double.POSITIVE_INFINITY
+                        val spR = if (dtR > 0.0) abs(seq[rw + 1].u - seq[rw].u) / dtR else Double.POSITIVE_INFINITY
+                        left = spL <= spR
+                    } else {
+                        left = leftOk
+                    }
+                    if (left) lw-- else rw++
+                }
+                val totalT = (seq[rw].t - seq[lw].t) / 1000.0
+                if (totalT > 0.0) {
+                    for (j in lw + 1 until rw) {
+                        val f = (seq[j].t - seq[lw].t) / 1000.0 / totalT
+                        val uu = seq[lw].u + (seq[rw].u - seq[lw].u) * f
+                        val vtx = sampleRoute(route, uu, closed) ?: continue
+                        seq[j].u = uu
+                        seq[j].lat = vtx.lat
+                        seq[j].lon = vtx.lon
+                    }
+                }
+                fixedOne = true
+                break
+            }
+            if (!fixedOne) break
+        }
+        for (sp in seq) {
+            if (sp.orig >= 0) {
+                u[sp.orig] = sp.u
+                outLat[sp.orig] = if (sp.lat.isNaN()) null else sp.lat
+                outLon[sp.orig] = if (sp.lon.isNaN()) null else sp.lon
+            } else if (sp.ins >= 0) {
+                val gp = inserted[sp.ins]
+                gp.lat = sp.lat
+                gp.lon = sp.lon
+                if (fillElevation) {
+                    gp.ele = sampleRoute(route, sp.u, closed)?.ele
+                }
+            }
+        }
+        val insertedPoints = inserted.map {
+            InsertedPoint(it.afterIndex, it.lat, it.lon, it.ele, it.time)
+        }
+        // Missing elevation is filled from the reference sample for every
+        // source point (including points whose coordinates were kept).
+        if (fillElevation) {
+            for (i in 0 until n) {
+                if (ele[i] != null) continue
+                val vtx = sampleRoute(route, u[i], closed) ?: continue
+                if (vtx.ele != null) {
+                    ele[i] = vtx.ele
+                    elevationFilled[i] = true
+                }
+            }
+        }
+
+        var problemBlocks = 0
+        var inBad = false
+        var unresolved = 0
+        var changedTotal = 0
+        var missingTotal = 0
+        for (i in 0 until n) {
+            val changed = !valid[i] ||
+                abs((input[i].lat ?: 0.0) - (outLat[i] ?: 0.0)) > 1e-9 ||
+                abs((input[i].lon ?: 0.0) - (outLon[i] ?: 0.0)) > 1e-9
+            coordinateChanged[i] = changed
+            if (changed) {
+                changedTotal++
+                if (!valid[i]) missingTotal++
+                if (!inBad) { problemBlocks++; inBad = true }
+            } else {
+                inBad = false
+            }
+            if (!Geo.isValidCoordinate(outLat[i], outLon[i])) unresolved++
+        }
+
+        var maxDeviationBefore = 0.0
+        var maxDeviationCapped = false
+        val searchRadius = max(300.0, threshold * 4.0)
+        for (i in 0 until n) {
+            if (!valid[i]) continue
+            val projection = reference.nearest(input[i].lat!!, input[i].lon!!, searchRadius)
+            if (projection == null) {
+                maxDeviationCapped = true
+                continue
+            }
+            maxDeviationBefore = max(maxDeviationBefore, projection.distance)
+        }
+
+        if (!hasAnyCoordinate) warnings.add(FixWarning.NO_GPS_RECONSTRUCTED)
+        if (changedTotal > n / 2) warnings.add(FixWarning.LARGE_CHANGES)
         if (unresolved > 0) warnings.add(FixWarning.NO_REFERENCE_COVERAGE)
-        if (reference.paths.size > 1) warnings.add(FixWarning.REFERENCE_SEGMENTS)
+        if (changedTotal == 0 && insertedPoints.isEmpty()) warnings.add(FixWarning.NOTHING_TO_FIX)
 
         return FixResult(
-            lat = lat,
-            lon = lon,
-            ele = ele,
+            lat = outLat, lon = outLon, ele = ele,
             coordinateChanged = coordinateChanged,
             elevationFilled = elevationFilled,
-            stats = FixStats(
-                totalPoints = n,
-                fixedCoordinates = changed,
-                missingCoordinates = missingPlaced,
-                filledElevations = filledElevations,
-                problemBlocks = 0,
+            stats = makeStats(
+                totalPoints = n + insertedPoints.size,
+                fixedCoordinates = changedTotal,
+                missingCoordinates = missingTotal,
+                filledElevations = elevationFilled.count { it },
+                problemBlocks = problemBlocks,
                 unresolvedPoints = unresolved,
                 maxDeviationBefore = maxDeviationBefore,
                 maxDeviationCapped = maxDeviationCapped,
                 maxJumpBefore = maxJumpBefore,
                 distanceBefore = distanceBefore,
-                distanceAfter = distanceOf(lat, lon),
-                speedLimit = speedLimit,
-                reconstructedCoordinates = changed
+                distanceAfter = distanceWithInserted(outLat, outLon, insertedPoints),
+                speedLimit = speedLimitStats,
+                reconstructedCoordinates = if (hasAnyCoordinate) 0 else changedTotal,
+                insertedPoints = insertedPoints.size
             ),
-            warnings = warnings
+            warnings = warnings,
+            inserted = insertedPoints
         )
     }
 
+    private fun taOk(ta: Long?, tb: Long?): Boolean = ta != null && tb != null
+
     /**
-     * Aligns the source points to the reference by dynamic programming.
-     *
-     * A point can have several candidate projections when the reference
-     * crosses itself or contains several laps. The cost combines the geometric
-     * distance to the reference with the difference between the source
-     * distance travelled and the reference distance between consecutive
-     * points. That makes the chosen candidate continuous even when another
-     * branch is a few centimetres closer.
+     * Consecutive points with the same coordinates (GPS frozen) while the
+     * recording's distance keeps growing are a frozen GPS run, not a stop:
+     * they must not become progress anchors and their coordinates are always
+     * rebuilt from the reference.
      */
-    private fun computeProgress(
+    private fun detectFrozenFlags(
         input: List<TrackPoint>,
+        d: DoubleArray,
         valid: BooleanArray,
-        sourcePrefix: DoubleArray,
-        medianSpeed: Double,
-        threshold: Double
-    ): ProgressAlignment {
-        val empty = ProgressAlignment(
-            s = arrayOfNulls(input.size),
-            pathIndex = IntArray(input.size) { -1 },
-            direction = 1,
-            scale = 1.0
-        )
-        if (reference.paths.size != 1) return empty
-        val path = reference.paths[0]
-        val radius = max(150.0, threshold * 5.0)
-        val candidateLists = arrayOfNulls<List<Projection>>(input.size)
-        val indices = ArrayList<Int>()
-        for (index in input.indices) {
-            if (!valid[index]) continue
-            val lat = input[index].lat ?: continue
-            val lon = input[index].lon ?: continue
-            // The first GPS fix may be far from the route while the source
-            // distance still shows that the recording began at the route
-            // start. A wider search lets the phase prior pick that start
-            // instead of locking onto a nearer parallel branch.
-            val pointRadius = if (indices.isEmpty()) {
-                max(radius, FIRST_POINT_SEARCH_RADIUS_METERS)
-            } else {
-                radius
-            }
-            val candidates = path.candidates(lat, lon, pointRadius)
-            if (candidates.isEmpty()) continue
-            candidateLists[index] = candidates
-            indices.add(index)
-        }
-        if (indices.size < 2) return empty
-
-        val forward = alignDirection(
-            path, indices, candidateLists, input, sourcePrefix, medianSpeed, 1
-        )
-        val backward = alignDirection(
-            path, indices, candidateLists, input, sourcePrefix, medianSpeed, -1
-        )
-        val chosen = when {
-            forward == null -> backward
-            backward == null -> forward
-            forward.cost <= backward.cost -> forward
-            else -> backward
-        } ?: return empty
-
-        val resultS = arrayOfNulls<Double>(input.size)
-        val resultPath = IntArray(input.size) { -1 }
-        for (position in indices.indices) {
-            val index = indices[position]
-            resultS[index] = chosen.progress[position]
-            resultPath[index] = 0
-        }
-        val first = indices.first()
-        val last = indices.last()
-        val sourceSpan = sourcePrefix[last] - sourcePrefix[first]
-        val scale = if (sourceSpan > 1.0) {
-            val progressSpan = if (chosen.direction > 0) {
-                chosen.progress.last() - chosen.progress.first()
-            } else {
-                chosen.progress.first() - chosen.progress.last()
-            }
-            (progressSpan / sourceSpan)
-                .takeIf { it.isFinite() && it > 0.05 }
-                ?: 1.0
-        } else {
-            1.0
-        }
-        return ProgressAlignment(
-            s = resultS,
-            pathIndex = resultPath,
-            direction = chosen.direction,
-            scale = scale.coerceIn(0.25, 4.0)
-        )
-    }
-
-    /**
-     * Finds one phase and one scale that map the recorder's cumulative
-     * distance onto the reference. The cost is capped so a few bad GPS points
-     * cannot pull the whole alignment to a wrong branch.
-     */
-    private fun computeDistanceAlignment(
-        input: List<TrackPoint>,
-        valid: BooleanArray,
-        sourcePrefix: DoubleArray,
-        path: RefPath
-    ): DistanceAlignment? {
-        val indices = ArrayList<Int>()
-        for (index in input.indices) {
-            if (!valid[index]) continue
-            if (input[index].lat == null || input[index].lon == null) continue
-            indices.add(index)
-        }
-        if (indices.size < 10) return null
-        val first = indices.first()
-        val totalSource = sourcePrefix.last() - sourcePrefix.first()
-        if (totalSource < 20.0) return null
-        val baseScale = path.totalLength / totalSource
-        if (!baseScale.isFinite() || baseScale <= 0.0) return null
-        // Keep the total source distance mapped exactly onto the reference
-        // length. Letting the scale drift by several percent makes a repeated
-        // stadium route gain or lose a whole lap over a long recording, even
-        // though every individual point still looks close to the loop.
-        val scales = doubleArrayOf(baseScale)
-        val coarseStep = max(5.0, path.totalLength / DISTANCE_ALIGNMENT_PHASE_STEPS)
-        var bestPhase = 0.0
-        var bestScale = baseScale
-        var bestCost = Double.POSITIVE_INFINITY
-        var phase = 0.0
-        while (phase < path.totalLength) {
-            for (scale in scales) {
-                val cost = distanceAlignmentCost(
-                    path, indices, input, sourcePrefix,
-                    sourcePrefix[first], phase, scale
-                )
-                if (cost < bestCost) {
-                    bestCost = cost
-                    bestPhase = phase
-                    bestScale = scale
-                }
-            }
-            phase += coarseStep
-        }
-        val refineStep = max(1.0, coarseStep / 8.0)
-        var refinedPhase = bestPhase - coarseStep
-        while (refinedPhase <= bestPhase + coarseStep) {
-            val cost = distanceAlignmentCost(
-                path, indices, input, sourcePrefix,
-                sourcePrefix[first], refinedPhase, bestScale
-            )
-            if (cost < bestCost) {
-                bestCost = cost
-                bestPhase = refinedPhase
-            }
-            refinedPhase += refineStep
-        }
-        return DistanceAlignment(
-            phase = bestPhase,
-            scale = bestScale,
-            firstDistance = sourcePrefix[first]
-        )
-    }
-
-    private fun distanceAlignmentCost(
-        path: RefPath,
-        indices: List<Int>,
-        input: List<TrackPoint>,
-        sourcePrefix: DoubleArray,
-        firstDistance: Double,
-        phase: Double,
-        scale: Double
-    ): Double {
-        var cost = 0.0
-        for (index in indices) {
-            val s = phase + (sourcePrefix[index] - firstDistance) * scale
-            val vertex = path.pointAt(s, wrap = path.closed)
-            cost += min(
-                Geo.distanceMeters(
-                    input[index].lat!!, input[index].lon!!,
-                    vertex.lat, vertex.lon
-                ),
-                DISTANCE_ALIGNMENT_CAP_METERS
-            )
-        }
-        return cost
-    }
-
-    /**
-     * Keeps the real GPS projection on the lap selected by the distance
-     * alignment. A stadium reference repeats the same loop many times, so the
-     * nearest projection may be a copy several laps away. Snapping by the
-     * repeat lap preserves the physical position while preventing a jump at
-     * the edge of a repaired block.
-     */
-    private fun snapProjectionToLap(
-        path: RefPath,
-        predicted: Double,
-        actual: Double
-    ): Double {
-        var difference = actual - predicted
-        if (path.repeatLapCount > 1) {
-            val lap = path.repeatLapLength
-            if (lap > 1.0) {
-                difference -= Math.round(difference / lap) * lap
-            }
-        } else if (path.closed && path.totalLength > 1.0) {
-            difference %= path.totalLength
-            if (difference > path.totalLength * 0.5) difference -= path.totalLength
-            if (difference < -path.totalLength * 0.5) difference += path.totalLength
-        }
-        return predicted + difference
-    }
-
-    /**
-     * Selects the reference copy used as a repair anchor. Several copies of a
-     * repeated loop can lie within GPS noise of the same fix, so physical
-     * distance alone cannot tell them apart. Keep the copies that are
-     * physically close to the fix and pick the one whose progress is closest
-     * to the distance alignment. This avoids both a jump to a far-away copy
-     * and a silent reset to an early lap.
-     */
-    private fun chooseAnchorProjection(
-        candidates: List<Projection>,
-        predicted: Double,
-        path: RefPath
-    ): Projection? {
-        if (candidates.isEmpty()) return null
-        val nearest = candidates.minByOrNull { it.distance } ?: return null
-        val physicalTolerance = max(10.0, nearest.distance + 5.0)
-        val nearby = candidates.filter { it.distance <= physicalTolerance }
-        return nearby.minByOrNull { candidate ->
-            var difference = candidate.s - predicted
-            if (path.closed && path.totalLength > 1.0) {
-                difference %= path.totalLength
-                if (difference > path.totalLength * 0.5) difference -= path.totalLength
-                if (difference < -path.totalLength * 0.5) difference += path.totalLength
-            }
-            abs(difference)
-        }
-    }
-
-    private fun alignDirection(
-        path: RefPath,
-        indices: List<Int>,
-        candidateLists: Array<List<Projection>?>,
-        input: List<TrackPoint>,
-        sourcePrefix: DoubleArray,
-        medianSpeed: Double,
-        direction: Int
-    ): DirectionAlignment? {
-        val firstCandidates = candidateLists[indices.first()] ?: return null
-        var best: DirectionAlignment? = null
-        // The first candidate fixes the phase between the source distance and
-        // the reference. Trying every candidate avoids guessing whether the
-        // recording starts at the reference seam or at another point of a loop.
-        for (firstIndex in firstCandidates.indices) {
-            val alignment = alignWithPhase(
-                path, indices, candidateLists, input, sourcePrefix,
-                medianSpeed, direction, firstIndex
-            ) ?: continue
-            if (best == null || alignment.cost < best!!.cost) best = alignment
-        }
-        return best
-    }
-
-    private fun alignWithPhase(
-        path: RefPath,
-        indices: List<Int>,
-        candidateLists: Array<List<Projection>?>,
-        input: List<TrackPoint>,
-        sourcePrefix: DoubleArray,
-        medianSpeed: Double,
-        direction: Int,
-        forcedFirst: Int
-    ): DirectionAlignment? {
-        val firstCandidates = candidateLists[indices.first()] ?: return null
-        if (forcedFirst !in firstCandidates.indices) return null
-        val firstSource = sourcePrefix[indices.first()]
-        val phase = if (direction > 0) {
-            firstCandidates[forcedFirst].s - firstSource
-        } else {
-            firstCandidates[forcedFirst].s + firstSource
-        }
-        var costs = DoubleArray(firstCandidates.size) { Double.POSITIVE_INFINITY }
-        var positions = DoubleArray(firstCandidates.size)
-        costs[forcedFirst] = firstCandidates[forcedFirst].distance * CANDIDATE_DISTANCE_WEIGHT
-        positions[forcedFirst] = firstCandidates[forcedFirst].s
-        val backPointers = ArrayList<IntArray>(indices.size)
-        val positionHistory = ArrayList<DoubleArray>(indices.size)
-        backPointers.add(IntArray(firstCandidates.size) { -1 })
-        positionHistory.add(positions.copyOf())
-
-        for (position in 1 until indices.size) {
-            val previousIndex = indices[position - 1]
-            val currentIndex = indices[position]
-            val previousCandidates = candidateLists[previousIndex] ?: return null
-            val currentCandidates = candidateLists[currentIndex] ?: return null
-            val expectedS = if (direction > 0) {
-                sourcePrefix[currentIndex] + phase
-            } else {
-                phase - sourcePrefix[currentIndex]
-            }
-            val nextCosts = DoubleArray(currentCandidates.size) { Double.POSITIVE_INFINITY }
-            val nextPositions = DoubleArray(currentCandidates.size)
-            val back = IntArray(currentCandidates.size) { -1 }
-            var expected = sourcePrefix[currentIndex] - sourcePrefix[previousIndex]
-            if (expected <= 0.0) {
-                val seconds = secondsBetween(input[previousIndex].time, input[currentIndex].time)
-                if (seconds != null && seconds > 0.0) expected = seconds * medianSpeed
-            }
-            if (expected < 0.0) expected = 0.0
-            for (candidateIndex in currentCandidates.indices) {
-                val candidate = currentCandidates[candidateIndex]
-                val phaseCost = branchPhaseCost(candidate.s, expectedS, path)
-                var bestCost = Double.POSITIVE_INFINITY
-                var bestPosition = 0.0
-                var bestPrevious = -1
-                for (previousCandidateIndex in previousCandidates.indices) {
-                    val previousPosition = positions[previousCandidateIndex]
-                    val delta = if (direction > 0) {
-                        val base = candidate.s - previousPosition
-                        if (path.closed) {
-                            base + Math.round((expected - base) / path.totalLength) *
-                                path.totalLength
-                        } else {
-                            base
-                        }
-                    } else {
-                        val base = previousPosition - candidate.s
-                        if (path.closed) {
-                            base + Math.round((expected - base) / path.totalLength) *
-                                path.totalLength
-                        } else {
-                            base
-                        }
-                    }
-                    if (delta < -1.0) continue
-                    val error = abs(delta - expected)
-                    val total = costs[previousCandidateIndex] +
-                        error * TRANSITION_DISTANCE_WEIGHT +
-                        candidate.distance * CANDIDATE_DISTANCE_WEIGHT +
-                        phaseCost
-                    if (total < bestCost) {
-                        bestCost = total
-                        bestPrevious = previousCandidateIndex
-                        bestPosition = if (direction > 0) {
-                            previousPosition + delta
-                        } else {
-                            previousPosition - delta
-                        }
-                    }
-                }
-                if (bestPrevious >= 0) {
-                    nextCosts[candidateIndex] = bestCost
-                    nextPositions[candidateIndex] = bestPosition
-                    back[candidateIndex] = bestPrevious
-                }
-            }
-            costs = nextCosts
-            positions = nextPositions
-            backPointers.add(back)
-            positionHistory.add(positions.copyOf())
-        }
-
-        var bestCandidate = -1
-        var bestCost = Double.POSITIVE_INFINITY
-        for (candidateIndex in costs.indices) {
-            if (costs[candidateIndex] < bestCost) {
-                bestCost = costs[candidateIndex]
-                bestCandidate = candidateIndex
-            }
-        }
-        if (bestCandidate < 0) return null
-
-        val progress = DoubleArray(indices.size)
-        var candidateIndex = bestCandidate
-        for (position in indices.indices.reversed()) {
-            progress[position] = positionHistory[position][candidateIndex]
-            if (position > 0) {
-                candidateIndex = backPointers[position][candidateIndex]
-                if (candidateIndex < 0) return null
-            }
-        }
-        return DirectionAlignment(progress, direction, bestCost)
-    }
-
-    /**
-     * Weak absolute check: the travelled source distance predicts where on the
-     * reference the point should be. It is tolerant to sensor drift, but a
-     * branch thousands of metres away is heavily penalised. This is what stops
-     * a point from flipping to a parallel part of a self-overlapping route just
-     * because that part happens to be a few centimetres closer.
-     */
-    private fun branchPhaseCost(s: Double, expectedS: Double, path: RefPath): Double {
-        var difference = abs(s - expectedS)
-        if (path.closed) {
-            difference %= path.totalLength
-            if (difference > path.totalLength * 0.5) {
-                difference = path.totalLength - difference
-            }
-        }
-        return if (difference > PHASE_TOLERANCE_METERS) {
-            (difference - PHASE_TOLERANCE_METERS) * PHASE_WEIGHT
-        } else {
-            0.0
-        }
-    }
-
-    private fun markFartherEndpoint(
-        first: Int,
-        second: Int,
-        deviation: DoubleArray,
-        suspicious: BooleanArray
-    ) {
-        if (deviation[first] >= deviation[second]) suspicious[first] = true else suspicious[second] = true
-    }
-
-    /**
-     * Find runs where the GPS coordinate stopped updating although the rider
-     * kept moving. The coordinate itself is valid and often still lies on the
-     * route, so it cannot be found by deviation alone. Movement is confirmed
-     * with the recorder's cumulative distance/speed when available, otherwise
-     * with the distance along the reference between the surrounding anchors.
-     */
-    private fun detectFrozenRuns(
-        input: List<TrackPoint>,
-        valid: BooleanArray,
-        nearest: Array<Projection?>
-    ): List<IntRange> {
-        val result = ArrayList<IntRange>()
-        var index = 0
-        while (index < input.size) {
-            if (!valid[index]) {
-                index++
-                continue
-            }
-            var end = index
-            while (end + 1 < input.size &&
-                valid[end + 1] &&
-                Geo.distanceMeters(
-                    input[end].lat!!, input[end].lon!!,
-                    input[end + 1].lat!!, input[end + 1].lon!!
-                ) <= FROZEN_MAX_MOVE_METERS
-            ) {
-                end++
-            }
-            if (end - index >= 2 && frozenRunShowsMovement(input, index, end, valid, nearest)) {
-                result.add(index..end)
-            }
-            index = end + 1
-        }
-        return result
-    }
-
-    private fun frozenRunShowsMovement(
-        input: List<TrackPoint>,
-        start: Int,
-        end: Int,
-        valid: BooleanArray,
-        nearest: Array<Projection?>
-    ): Boolean {
-        val duration = secondsBetween(input[start].time, input[end].time)
-        val startDistance = input[start].cumulativeDistanceMeters
-        val endDistance = input[end].cumulativeDistanceMeters
-        val sensorDistance = if (startDistance != null && endDistance != null) {
-            endDistance - startDistance
-        } else {
-            null
-        }
-        val speeds = (start..end).mapNotNull { input[it].speedMetersPerSecond }
-        val averageSpeed = speeds.takeIf { it.isNotEmpty() }?.average()
-        val referenceGap = routeGap(start, end, valid, nearest)
-
-        if (sensorDistance != null && sensorDistance >= FROZEN_MIN_SENSOR_DISTANCE_METERS) {
-            return true
-        }
-        if (sensorDistance != null && sensorDistance >= 5.0 &&
-            averageSpeed != null && averageSpeed >= 1.5 &&
-            referenceGap != null && referenceGap >= 20.0
-        ) {
-            return true
-        }
-        if (averageSpeed != null && averageSpeed >= 2.0 &&
-            duration != null && duration >= 5.0 &&
-            referenceGap != null && referenceGap >= 20.0
-        ) {
-            return true
-        }
-        // Last resort for files without speed or distance extensions.
-        return sensorDistance == null && averageSpeed == null &&
-            duration != null && duration >= 15.0 &&
-            referenceGap != null && referenceGap >= 50.0
-    }
-
-    private fun routeGap(
-        start: Int,
-        end: Int,
-        valid: BooleanArray,
-        nearest: Array<Projection?>
-    ): Double? {
-        val leftIndex = if (start > 0 && valid[start - 1]) start - 1 else start
-        val rightIndex = if (end + 1 < valid.size && valid[end + 1]) end + 1 else end
-        val left = nearest[leftIndex] ?: return null
-        val right = nearest[rightIndex] ?: return null
-        if (left.pathIndex != right.pathIndex) return null
-        val path = reference.paths[left.pathIndex]
-        if (!path.closed) return abs(right.s - left.s)
-        val forward = path.forwardLength(left.s, right.s) ?: return null
-        val backward = path.backwardLength(left.s, right.s) ?: return null
-        return min(forward, backward)
-    }
-
-    private fun findAnchor(
-        start: Int,
-        step: Int,
-        valid: BooleanArray,
-        deviation: DoubleArray,
-        threshold: Double
-    ): Int? {
-        var index = start
-        var checked = 0
-        while (index in valid.indices && checked < 40) {
-            if (valid[index] && deviation[index] <= threshold * 1.5) return index
-            index += step
-            checked++
-        }
-        return null
-    }
-
-    /**
-     * Fallback for a block that touches the very start or end of the track.
-     * The first/last GPS fix may itself be a little off the reference, but it
-     * is still the only reliable anchor for reconstructing the missing edge
-     * section. The anchor itself is not moved; it is only used as a starting
-     * point for the projection.
-     */
-    private fun findEdgeAnchor(
-        start: Int,
-        step: Int,
-        valid: BooleanArray,
-        deviation: DoubleArray,
-        threshold: Double
-    ): Int? {
-        var index = start
-        var checked = 0
-        // A lost tail starts right after the last real GPS fix. That fix can
-        // itself be well off the reference when the rider took another route,
-        // but it is still the only reliable place to continue from.
-        val limit = max(300.0, threshold * 10.0)
-        while (index in valid.indices && checked < 200) {
-            if (valid[index] && deviation[index].isFinite() && deviation[index] <= limit) {
-                return index
-            }
-            index += step
-            checked++
-        }
-        return null
-    }
-
-    private fun expectedDistance(
-        block: IntRange,
-        input: List<TrackPoint>,
-        left: Int?,
-        right: Int?,
-        medianSpeed: Double,
-        medianSpacing: Double,
-        sourcePrefix: DoubleArray
-    ): Double {
-        if (left != null && right != null) {
-            if (blockSensorDistanceUsable(input, block, left, right)) {
-                return (input[right].cumulativeDistanceMeters!! -
-                    input[left].cumulativeDistanceMeters!!).coerceAtLeast(10.0)
-            }
-            val source = sourcePrefix[right] - sourcePrefix[left]
-            if (source >= 10.0) return source
-            val seconds = secondsBetween(input[left].time, input[right].time)
-            if (seconds != null && seconds > 0.0) {
-                return (seconds * medianSpeed).coerceAtLeast(10.0)
-            }
-        }
-        val anchorCount = (if (left != null) 1 else 0) + (if (right != null) 1 else 0)
-        val pointCount = block.count() + anchorCount
-        return (pointCount * medianSpacing).coerceAtLeast(10.0)
-    }
-
-    private fun blockSensorDistanceUsable(
-        input: List<TrackPoint>,
-        block: IntRange,
-        left: Int,
-        right: Int
-    ): Boolean {
-        val startDistance = input[left].cumulativeDistanceMeters ?: return false
-        val endDistance = input[right].cumulativeDistanceMeters ?: return false
-        if (endDistance <= startDistance + 1.0) return false
-        var previous = startDistance
-        for (index in block) {
-            val distance = input[index].cumulativeDistanceMeters ?: return false
-            if (distance < startDistance || distance > endDistance || distance < previous) return false
-            previous = distance
-        }
-        return true
-    }
-
-    private fun oneSideSensorDistanceUsable(
-        input: List<TrackPoint>,
-        block: IntRange,
-        anchor: Int,
-        direction: Int
-    ): Boolean {
-        val anchorDistance = input[anchor].cumulativeDistanceMeters ?: return false
-        var previous = anchorDistance
-        if (direction > 0) {
-            for (index in block) {
-                val distance = input[index].cumulativeDistanceMeters ?: return false
-                if (distance < previous) return false
-                previous = distance
-            }
-        } else {
-            for (index in block.reversed()) {
-                val distance = input[index].cumulativeDistanceMeters ?: return false
-                if (distance > previous) return false
-                previous = distance
-            }
-        }
-        return true
-    }
-
-    private fun repairBetween(
-        block: IntRange,
-        left: Int,
-        right: Int,
-        expected: Double,
-        input: List<TrackPoint>,
-        lat: Array<Double?>,
-        lon: Array<Double?>,
-        ele: Array<Double?>,
-        coordinateChanged: BooleanArray,
-        elevationFilled: BooleanArray,
-        threshold: Double,
-        sourcePrefix: DoubleArray,
-        distance: DistanceAlignment?,
-        progress: ProgressAlignment
-    ): Boolean {
-        val distanceLeftS = distance?.progressAt(sourcePrefix[left])
-        val distanceRightS = distance?.progressAt(sourcePrefix[right])
-        if (distanceLeftS != null && distanceRightS != null) {
-            val path = reference.paths[0]
-            val leftProjection = reference.nearest(
-                lat[left]!!, lon[left]!!, max(100.0, threshold * 2.0)
-            )
-            val rightProjection = reference.nearest(
-                lat[right]!!, lon[right]!!, max(100.0, threshold * 2.0)
-            )
-            val snappedLeftS = if (leftProjection != null) {
-                snapProjectionToLap(path, distanceLeftS, leftProjection.s)
-            } else {
-                distanceLeftS
-            }
-            val snappedRightS = if (rightProjection != null) {
-                snapProjectionToLap(path, distanceRightS, rightProjection.s)
-            } else {
-                distanceRightS
-            }
-            // Prefer the real GPS anchors when they describe a plausible
-            // movement. The distance alignment can be a hundred metres off
-            // after a long recording, and forcing its absolute position would
-            // create a jump at the edge of the repaired block.
-            var actualSpan = if (leftProjection != null && rightProjection != null) {
-                rightProjection.s - leftProjection.s
-            } else {
-                null
-            }
-            if (actualSpan != null && path.closed) {
-                actualSpan %= path.totalLength
-                if (actualSpan > path.totalLength * 0.5) {
-                    actualSpan -= path.totalLength
-                } else if (actualSpan < -path.totalLength * 0.5) {
-                    actualSpan += path.totalLength
-                }
-            }
-            val tolerance = max(150.0, expected * 0.75)
-            val useActual = actualSpan != null &&
-                leftProjection != null &&
-                abs(abs(actualSpan) - expected) <= tolerance
-            val leftS = if (useActual) leftProjection!!.s else snappedLeftS
-            val span = if (useActual) actualSpan!! else snappedRightS - snappedLeftS
-            val plausible = abs(abs(span) - expected) <= tolerance
-            if (plausible) {
-                val startTime = input[left].time
-                val endTime = input[right].time
-                val useDistance = blockSensorDistanceUsable(input, block, left, right)
-                val startDistance = input[left].cumulativeDistanceMeters
-                val endDistance = input[right].cumulativeDistanceMeters
-                for (index in block) {
-                    val fraction = fractionBetween(
-                        index, left, right, input, startTime, endTime,
-                        useDistance, startDistance, endDistance, sourcePrefix
-                    )
-                    val s = leftS + span * fraction
-                    val vertex = path.pointAt(s, wrap = path.closed)
-                    applyVertex(index, vertex, lat, lon, ele, coordinateChanged, elevationFilled)
-                }
-                return true
-            }
-        }
-
-        val progressPathIndex = progress.pathIndex[left]
-        val leftS = progress.s[left]
-        val rightS = progress.s[right]
-        if (progressPathIndex >= 0 &&
-            progressPathIndex == progress.pathIndex[right] &&
-            leftS != null &&
-            rightS != null
-        ) {
-            val span = rightS - leftS
-            val ordered = if (progress.direction > 0) span >= -1.0 else span <= 1.0
-            // The DP already follows the travelled distance. If its span does
-            // not match this block, the alignment is not trustworthy here and
-            // the old local candidate search is used instead.
-            val plausible = abs(abs(span) - expected) <= max(150.0, expected * 0.75)
-            if (ordered && plausible) {
-                val path = reference.paths[progressPathIndex]
-                val startTime = input[left].time
-                val endTime = input[right].time
-                val useDistance = blockSensorDistanceUsable(input, block, left, right)
-                val startDistance = input[left].cumulativeDistanceMeters
-                val endDistance = input[right].cumulativeDistanceMeters
-                for (index in block) {
-                    val fraction = fractionBetween(
-                        index, left, right, input, startTime, endTime,
-                        useDistance, startDistance, endDistance, sourcePrefix
-                    )
-                    val s = leftS + span * fraction
-                    val vertex = path.pointAt(s, wrap = path.closed)
-                    applyVertex(index, vertex, lat, lon, ele, coordinateChanged, elevationFilled)
-                }
-                return true
-            }
-        }
-
-        val leftCandidates = reference.nearestCandidates(
-            lat[left]!!, lon[left]!!,
-            max(100.0, threshold * 2.0),
-            maxCandidates = 8
-        )
-        val rightCandidates = reference.nearestCandidates(
-            lat[right]!!, lon[right]!!,
-            max(100.0, threshold * 2.0),
-            maxCandidates = 8
-        )
-        if (leftCandidates.isEmpty() || rightCandidates.isEmpty()) return false
-
-        var best: PathChoice? = null
-        var bestScore = Double.POSITIVE_INFINITY
-        for (leftProjection in leftCandidates) {
-            for (rightProjection in rightCandidates) {
-                if (leftProjection.pathIndex != rightProjection.pathIndex) continue
-                val path = reference.paths[leftProjection.pathIndex]
-                for (direction in intArrayOf(1, -1)) {
-                    val baseLength = if (direction > 0) {
-                        path.forwardLength(leftProjection.s, rightProjection.s)
-                    } else {
-                        path.backwardLength(leftProjection.s, rightProjection.s)
-                    } ?: continue
-
-                    val lengths = ArrayList<Double>()
-                    lengths.add(baseLength)
-                    // A closed reference lap can be traversed more than once.
-                    if (path.closed) {
-                        if (expected > path.totalLength * 0.45) {
-                            lengths.add(baseLength + path.totalLength)
-                        }
-                        if (expected > path.totalLength * 1.45) {
-                            lengths.add(baseLength + path.totalLength * 2.0)
-                        }
-                    }
-
-                    for (length in lengths) {
-                        val score = abs(length - expected) / max(50.0, expected) +
-                            0.01 * (leftProjection.distance + rightProjection.distance)
-                        if (score < bestScore) {
-                            bestScore = score
-                            best = PathChoice(
-                                pathIndex = leftProjection.pathIndex,
-                                direction = direction,
-                                length = length,
-                                start = leftProjection,
-                                end = rightProjection
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        val choice = best ?: return false
-        if (choice.length > expected * 2.5 + 300.0) return false
-
-        val path = reference.paths[choice.pathIndex]
-        val startTime = input[left].time
-        val endTime = input[right].time
-        val useDistance = blockSensorDistanceUsable(input, block, left, right)
-        val startDistance = input[left].cumulativeDistanceMeters
-        val endDistance = input[right].cumulativeDistanceMeters
-        for (index in block) {
-            val fraction = fractionBetween(
-                index, left, right, input, startTime, endTime,
-                useDistance, startDistance, endDistance, sourcePrefix
-            )
-            val s = choice.start.s + choice.direction * choice.length * fraction
-            val vertex = path.pointAt(s, wrap = path.closed)
-            applyVertex(index, vertex, lat, lon, ele, coordinateChanged, elevationFilled)
-        }
-        return true
-    }
-
-    private fun repairOneSide(
-        block: IntRange,
-        anchor: Int,
-        direction: Int,
-        input: List<TrackPoint>,
-        lat: Array<Double?>,
-        lon: Array<Double?>,
-        ele: Array<Double?>,
-        coordinateChanged: BooleanArray,
-        elevationFilled: BooleanArray,
-        medianSpeed: Double,
-        medianSpacing: Double,
-        threshold: Double,
-        clampEdges: Boolean,
-        sourcePrefix: DoubleArray,
-        distanceAlignment: DistanceAlignment?,
-        progress: ProgressAlignment,
-        frozen: BooleanArray
-    ): Boolean {
-        val edgeBlock = block.first == 0 || block.last == input.size - 1
-        val searchRadius = if (edgeBlock) {
-            // The last real fix before a lost tail can be far from the
-            // reference when the rider followed another route. It is still
-            // needed as the anchor for reconstructing the tail.
-            max(300.0, threshold * 10.0)
-        } else {
-            max(100.0, threshold * 2.0)
-        }
-        val candidates = reference.nearestCandidates(
-            lat[anchor]!!, lon[anchor]!!,
-            searchRadius,
-            maxCandidates = 50
-        )
-        if (candidates.isEmpty()) return false
-        val distanceAnchorS = distanceAlignment?.progressAt(sourcePrefix[anchor])
-        // At the very start or end of an open reference the global distance
-        // alignment can be shifted by a length mismatch and would invent
-        // positions before the route start. Keep the local anchor projection
-        // there, as the source distance is still reliable next to the anchor.
-        val useDistanceAlignment = distanceAnchorS != null &&
-            !(edgeBlock && !reference.paths[0].closed)
-        // A stadium reference repeats the same physical loop many times, so
-        // several copies can be within a couple of metres of one GPS fix. The
-        // nearest copy may belong to an earlier lap. Choose the copy closest
-        // to the distance-aligned progress among the physically close ones;
-        // this keeps the join continuous and the lap count correct.
-        val projection = if (useDistanceAlignment) {
-            chooseAnchorProjection(candidates, distanceAnchorS!!, reference.paths[0])
-        } else {
-            candidates.minByOrNull { it.distance }
-        } ?: return false
-        val progressPathIndex = progress.pathIndex[anchor]
-        val progressAnchorS = progress.s[anchor]
-        val useProgress = !useDistanceAlignment &&
-            progressPathIndex >= 0 &&
-            progressAnchorS != null
-        val path = when {
-            useDistanceAlignment -> reference.paths[0]
-            useProgress -> reference.paths[progressPathIndex]
-            else -> reference.paths[projection.pathIndex]
-        }
-        val anchorS = when {
-            useDistanceAlignment -> projection.s
-            useProgress -> progressAnchorS!!
-            else -> projection.s
-        }
-        val moveSign = if (useProgress) progress.direction * direction else direction
-        val scale = when {
-            useDistanceAlignment -> distanceAlignment!!.scale
-            useProgress -> localProgressScale(
-                progress, input, sourcePrefix, anchor, direction, path
-            )
-            else -> 1.0
-        }
-        val anchorTime = input[anchor].time
-        val anchorDistance = input[anchor].cumulativeDistanceMeters
-        val useDistance = oneSideSensorDistanceUsable(input, block, anchor, direction)
-        // A leading or trailing GPS gap should begin/end at the activity's
-        // start line, not wherever the accumulated source distance happens to
-        // drift. This also makes a closed route finish exactly one reference
-        // length after its start instead of stopping in the middle of a lap.
-        val edgeCandidateS = if (useDistanceAlignment && path.closed) {
-            when {
-                block.first == 0 && direction < 0 -> 0.0
-                block.last == input.size - 1 && direction > 0 -> path.totalLength
-                else -> null
-            }
-        } else {
-            null
-        }
-        // Never pull an edge block backwards just to hit the seam: only use
-        // the edge target when it lies in the direction of travel.
-        val edgeTargetS = if (edgeCandidateS != null &&
-            (edgeCandidateS - anchorS) * direction > 0.0
-        ) {
-            edgeCandidateS
-        } else {
-            null
-        }
-        val edgeEndIndex = when {
-            edgeTargetS == null -> -1
-            block.first == 0 && direction < 0 -> block.first
-            else -> block.last
-        }
-        val edgeSourceSpan = if (edgeEndIndex >= 0) {
-            abs(sourcePrefix[edgeEndIndex] - sourcePrefix[anchor])
-        } else {
-            0.0
-        }
-        // Only accept a tiny overshoot for a non-frozen edge block. Larger
-        // extrapolation would invent a route beyond the reference.
-        val edgeTolerance = 1.0
-        var repairedAny = false
-
-        for (index in block) {
-            val distance = if (useDistance && anchorDistance != null) {
-                abs(anchorDistance - input[index].cumulativeDistanceMeters!!)
-            } else {
-                val source = abs(sourcePrefix[index] - sourcePrefix[anchor])
-                if (source > 0.0) {
-                    source
-                } else if (direction > 0) {
-                    val seconds = secondsBetween(anchorTime, input[index].time)
-                    if (seconds != null && seconds > 0) {
-                        seconds * medianSpeed
-                    } else {
-                        (index - anchor).toDouble() * medianSpacing
-                    }
-                } else {
-                    val seconds = secondsBetween(input[index].time, anchorTime)
-                    if (seconds != null && seconds > 0) {
-                        seconds * medianSpeed
-                    } else {
-                        (anchor - index).toDouble() * medianSpacing
-                    }
-                }
-            }
-            var targetS = if (edgeTargetS != null && edgeSourceSpan > 1.0) {
-                val fraction = (
-                    abs(sourcePrefix[index] - sourcePrefix[anchor]) / edgeSourceSpan
-                ).coerceIn(0.0, 1.0)
-                anchorS + (edgeTargetS - anchorS) * fraction
-            } else if (useDistanceAlignment) {
-                val ownS = distanceAlignment!!.progressAt(sourcePrefix[index])
-                if (abs(ownS - anchorS) < 0.5 && distance > 1.0) {
-                    anchorS + direction * distance * scale
-                } else {
-                    ownS
-                }
-            } else {
-                anchorS + moveSign * distance * scale
-            }
-            if (!useDistanceAlignment && useProgress) {
-                val ownS = progress.s[index]
-                val ownPathIndex = progress.pathIndex[index]
-                val followsDirection = ownS != null && if (moveSign > 0) {
-                    ownS >= anchorS - 1.0
-                } else {
-                    ownS <= anchorS + 1.0
-                }
-                // A frozen run repeats one coordinate while the recorder still
-                // reports movement, so its own projection would pile every
-                // point onto one spot. Spread it with the travelled distance
-                // instead. The same applies to points without coordinates.
-                val ownProjectionUsable = ownS != null &&
-                    ownPathIndex == progressPathIndex &&
-                    !frozen[index] &&
-                    followsDirection &&
-                    abs(ownS - anchorS) <= distance * 4.5 + 300.0
-                if (ownProjectionUsable) {
-                    targetS = ownS
-                }
-            }
-            // Do not invent coordinates far beyond an open reference. A block
-            // that touches the start/end of the whole track may be clamped to
-            // that edge when the overshoot is small (rounding, GPS noise) or
-            // when it is a frozen run. Everything else stays unresolved
-            // instead of being piled onto the endpoint.
-            if (!path.closed) {
-                if (targetS < 0.0) {
-                    if (block.first == 0 && (clampEdges || targetS >= -edgeTolerance)) {
-                        targetS = 0.0
-                    } else {
-                        continue
-                    }
-                } else if (targetS > path.totalLength) {
-                    if (block.last == input.size - 1 &&
-                        (clampEdges || targetS <= path.totalLength + edgeTolerance)
-                    ) {
-                        targetS = path.totalLength
-                    } else {
-                        continue
-                    }
-                }
-            }
-            val vertex = path.pointAt(targetS, wrap = path.closed)
-            applyVertex(index, vertex, lat, lon, ele, coordinateChanged, elevationFilled)
-            repairedAny = true
-        }
-        return repairedAny
-    }
-
-    /**
-     * Estimates how many metres of reference progress correspond to one metre
-     * of source distance close to the anchor. The global ratio can be skewed by
-     * a long frozen section, while the neighbouring good points describe the
-     * local scale of the current lap.
-     */
-    private fun localProgressScale(
-        progress: ProgressAlignment,
-        input: List<TrackPoint>,
-        sourcePrefix: DoubleArray,
-        anchor: Int,
-        direction: Int,
-        path: RefPath
-    ): Double {
-        val anchorS = progress.s[anchor] ?: return progress.scale
-        val anchorPathIndex = progress.pathIndex[anchor]
-        val step = -direction
-        var index = anchor + step
-        var checked = 0
-        while (index in input.indices && checked < 20) {
-            val s = progress.s[index]
-            if (s != null && progress.pathIndex[index] == anchorPathIndex) {
-                val source = abs(sourcePrefix[anchor] - sourcePrefix[index])
-                var span = abs(anchorS - s)
-                if (path.closed) {
-                    span %= path.totalLength
-                    if (span > path.totalLength * 0.5) span = path.totalLength - span
-                }
-                if (source >= 5.0 && span >= 1.0) {
-                    return (span / source).coerceIn(0.25, 4.0)
-                }
-            }
-            index += step
-            checked++
-        }
-        return progress.scale
-    }
-
-    private fun repairWithoutAnchors(
-        block: IntRange,
-        input: List<TrackPoint>,
-        lat: Array<Double?>,
-        lon: Array<Double?>,
-        ele: Array<Double?>,
-        coordinateChanged: BooleanArray,
-        elevationFilled: BooleanArray,
-        threshold: Double
-    ): Boolean {
-        var repairedAny = false
-        for (index in block) {
-            val projection = if (Geo.isValidCoordinate(lat[index], lon[index])) {
-                reference.nearest(lat[index]!!, lon[index]!!, max(500.0, threshold * 5.0))
-            } else {
-                null
-            }
-            if (projection != null) {
-                applyVertex(
-                    index,
-                    RefVertex(projection.lat, projection.lon, projection.ele),
-                    lat,
-                    lon,
-                    ele,
-                    coordinateChanged,
-                    elevationFilled
-                )
-                repairedAny = true
-            }
-        }
-
-        // Fill points with no coordinates between two repaired neighbours in a
-        // straight line. This is only a last-resort fallback.
-        var index = block.first
-        while (index <= block.last) {
-            if (Geo.isValidCoordinate(lat[index], lon[index])) {
-                index++
-                continue
-            }
-            var end = index
-            while (end <= block.last && !Geo.isValidCoordinate(lat[end], lon[end])) end++
-            val before = (index - 1).takeIf { it >= 0 && Geo.isValidCoordinate(lat[it], lon[it]) }
-            val after = end.takeIf { it <= block.last && Geo.isValidCoordinate(lat[it], lon[it]) }
-            if (before != null && after != null) {
-                for (k in index until end) {
-                    val f = (k - before).toDouble() / (after - before).toDouble()
-                    lat[k] = lat[before]!! + (lat[after]!! - lat[before]!!) * f
-                    lon[k] = lon[before]!! + (lon[after]!! - lon[before]!!) * f
-                    coordinateChanged[k] = true
-                    repairedAny = true
-                }
-            }
-            index = end
-        }
-        return repairedAny
-    }
-
-    private fun fractionBetween(
-        index: Int,
-        left: Int,
-        right: Int,
-        input: List<TrackPoint>,
-        startTime: Instant?,
-        endTime: Instant?,
-        useDistance: Boolean,
-        startDistance: Double?,
-        endDistance: Double?,
-        sourcePrefix: DoubleArray
-    ): Double {
-        val pointDistance = input[index].cumulativeDistanceMeters
-        if (useDistance && startDistance != null && endDistance != null && pointDistance != null) {
-            val total = endDistance - startDistance
-            val current = pointDistance - startDistance
-            if (total > 0.0) return (current / total).coerceIn(0.0, 1.0)
-        }
-        val sourceTotal = sourcePrefix[right] - sourcePrefix[left]
-        if (sourceTotal >= 10.0) {
-            val sourceCurrent = sourcePrefix[index] - sourcePrefix[left]
-            return (sourceCurrent / sourceTotal).coerceIn(0.0, 1.0)
-        }
-        val pointTime = input[index].time
-        if (startTime != null && endTime != null && pointTime != null) {
-            val total = Duration.between(startTime, endTime).toMillis() / 1000.0
-            val current = Duration.between(startTime, pointTime).toMillis() / 1000.0
-            if (total > 0.0) return (current / total).coerceIn(0.0, 1.0)
-        }
-        return ((index - left).toDouble() / (right - left).toDouble()).coerceIn(0.0, 1.0)
-    }
-
-    private fun applyVertex(
-        index: Int,
-        vertex: RefVertex,
-        lat: Array<Double?>,
-        lon: Array<Double?>,
-        ele: Array<Double?>,
-        coordinateChanged: BooleanArray,
-        elevationFilled: BooleanArray
-    ) {
-        val changed = lat[index] == null ||
-            lon[index] == null ||
-            abs(lat[index]!! - vertex.lat) > 1e-9 ||
-            abs(lon[index]!! - vertex.lon) > 1e-9
-        lat[index] = vertex.lat
-        lon[index] = vertex.lon
-        coordinateChanged[index] = coordinateChanged[index] || changed
-        if (ele[index] == null && vertex.ele != null) {
-            ele[index] = vertex.ele
-            elevationFilled[index] = true
-        }
-    }
-
-    /**
-     * Reverts repaired points while they create an interval faster than
-     * [maxSpeed]. Only points whose coordinates were changed are candidates;
-     * a correct original point is never moved. When a long GPS gap is filled
-     * at one spot, this peels the block back from both ends until the chord
-     * across the gap is the only connection left, which is a recording gap
-     * rather than a false sprint.
-     */
-    private fun revertImplausibleSpeeds(
-        input: List<TrackPoint>,
-        lat: Array<Double?>,
-        lon: Array<Double?>,
-        ele: Array<Double?>,
-        coordinateChanged: BooleanArray,
-        elevationFilled: BooleanArray,
-        speedReverted: BooleanArray,
-        maxSpeed: Double,
-        deviation: DoubleArray? = null,
-        threshold: Double? = null
-    ): Int {
-        if (maxSpeed <= 0.0 || input.size < 2) return 0
-        val validIndices = ArrayList<Int>(input.size)
-        for (index in input.indices) {
-            if (Geo.isValidCoordinate(lat[index], lon[index])) validIndices.add(index)
-        }
-
-        var reverted = 0
-        var cursor = 1
-        while (cursor < validIndices.size) {
-            val first = validIndices[cursor - 1]
-            val second = validIndices[cursor]
-            val seconds = secondsBetween(input[first].time, input[second].time)
-            val distance = if (seconds != null && seconds > 0.0) {
-                Geo.distanceMeters(lat[first]!!, lon[first]!!, lat[second]!!, lon[second]!!)
-            } else {
-                null
-            }
-            val outputSpeed = if (distance != null && seconds != null) distance / seconds else null
-            // If the original interval was already this fast, the repair is
-            // not the cause. Keep it when it made the recording no worse.
-            val originalSpeed = if (input[first].hasCoordinates && input[second].hasCoordinates) {
-                val originalSeconds = secondsBetween(input[first].time, input[second].time)
-                if (originalSeconds != null && originalSeconds > 0.0) {
-                    Geo.distanceMeters(
-                        input[first].lat!!, input[first].lon!!,
-                        input[second].lat!!, input[second].lon!!
-                    ) / originalSeconds
-                } else {
-                    null
-                }
-            } else {
-                null
-            }
-            val worseThanOriginal = outputSpeed != null &&
-                (originalSpeed == null || outputSpeed > originalSpeed + 0.5)
-            val tooFast = outputSpeed != null && outputSpeed > maxSpeed && worseThanOriginal
-            if (!tooFast) {
-                cursor++
-                continue
-            }
-
-            var revertedAny = false
-            val secondFar = deviation != null && threshold != null && deviation[second] > threshold
-            val firstFar = deviation != null && threshold != null && deviation[first] > threshold
-            if (coordinateChanged[second] && !secondFar) {
-                revertPoint(second, input, lat, lon, ele, coordinateChanged, elevationFilled)
-                speedReverted[second] = true
-                reverted++
-                revertedAny = true
-            }
-            if (coordinateChanged[first] && !firstFar) {
-                revertPoint(first, input, lat, lon, ele, coordinateChanged, elevationFilled)
-                speedReverted[first] = true
-                reverted++
-                revertedAny = true
-            }
-            if (!revertedAny) {
-                // Both ends are original data. The recording itself is fast
-                // here, and the repair must not touch it.
-                cursor++
-                continue
-            }
-
-            validIndices.clear()
-            for (index in input.indices) {
-                if (Geo.isValidCoordinate(lat[index], lon[index])) validIndices.add(index)
-            }
-            // Only the intervals next to the reverted points changed. Restart
-            // there instead of rescanning the whole track after every point.
-            cursor = max(1, cursor - 1)
-        }
-        return reverted
-    }
-
-    /**
-     * A gap block that the repair filled collapsed onto a single spot (for
-     * example when the watch froze completely during the gap). Such a block
-     * is a false "rounded lap": it must stay a missing block, not a chord
-     * across the gap. A block is kept only when its filled points cover at
-     * least [COLLAPSED_FILL_RATIO] of the distance the activity should cover
-     * during the block.
-     */
-    private fun revertCollapsedGapBlocks(
-        input: List<TrackPoint>,
-        lat: Array<Double?>,
-        lon: Array<Double?>,
-        ele: Array<Double?>,
-        coordinateChanged: BooleanArray,
-        elevationFilled: BooleanArray,
-        speedReverted: BooleanArray
-    ) {
+        times: LongArray
+    ): BooleanArray {
         val n = input.size
-        val average = SpeedLimit.averageMetersPerSecond(input)
-        var index = 0
-        while (index < n) {
-            if (Geo.isValidCoordinate(input[index].lat, input[index].lon) ||
-                !Geo.isValidCoordinate(lat[index], lon[index])) {
-                index++
-                continue
+        val frozen = BooleanArray(n)
+        var i = 0
+        while (i < n) {
+            if (!valid[i]) { i++; continue }
+            var j = i
+            while (j + 1 < n && valid[j + 1] &&
+                Geo.distanceMeters(
+                    input[j].lat!!, input[j].lon!!,
+                    input[j + 1].lat!!, input[j + 1].lon!!
+                ) <= 0.5
+            ) {
+                j++
             }
-            var end = index
-            while (end + 1 < n &&
-                !Geo.isValidCoordinate(input[end + 1].lat, input[end + 1].lon) &&
-                Geo.isValidCoordinate(lat[end + 1], lon[end + 1])) {
-                end++
-            }
-            val count = end - index + 1
-            val blockSeconds = secondsBetween(input[index].time, input[end].time) ?: 0.0
-            if (count >= 4 && blockSeconds >= 15.0) {
-                val blockDisplacement = Geo.distanceMeters(
-                    lat[index]!!, lon[index]!!,
-                    lat[end]!!, lon[end]!!
-                )
-                val expected = average * blockSeconds
-                if (blockDisplacement < expected * COLLAPSED_FILL_RATIO) {
-                    for (i in index..end) {
-                        lat[i] = null
-                        lon[i] = null
-                        coordinateChanged[i] = false
-                        elevationFilled[i] = false
-                        speedReverted[i] = true
-                    }
+            if (j - i >= 2) {
+                val t0 = times[i].takeIf { it != Long.MIN_VALUE }
+                val t1 = times[j].takeIf { it != Long.MIN_VALUE }
+                val duration = if (t0 != null && t1 != null) (t1 - t0) / 1000.0 else 0.0
+                val moved = d[j] - d[i]
+                if (duration > 0.0 && moved >= 10.0) {
+                    for (k in i..j) frozen[k] = true
                 }
             }
-            index = end + 1
+            i = j + 1
         }
+        return frozen
     }
 
-    private fun revertPoint(
-        index: Int,
-        input: List<TrackPoint>,
-        lat: Array<Double?>,
-        lon: Array<Double?>,
-        ele: Array<Double?>,
-        coordinateChanged: BooleanArray,
-        elevationFilled: BooleanArray
-    ) {
-        lat[index] = input[index].lat
-        lon[index] = input[index].lon
-        ele[index] = input[index].ele
-        coordinateChanged[index] = false
-        elevationFilled[index] = false
-    }
-
-    private fun secondsBetween(first: Instant?, second: Instant?): Double? {
-        if (first == null || second == null) return null
-        return Duration.between(first, second).toMillis() / 1000.0
-    }
-
-    private fun maxConsecutiveDistance(lat: Array<Double?>, lon: Array<Double?>, valid: BooleanArray): Double {
-        var maximum = 0.0
-        for (index in 1 until lat.size) {
-            if (!valid[index - 1] || !valid[index]) continue
-            maximum = max(
-                maximum,
-                Geo.distanceMeters(lat[index - 1]!!, lon[index - 1]!!, lat[index]!!, lon[index]!!)
-            )
-        }
-        return maximum
-    }
-
-    private fun distanceOf(lat: Array<Double?>, lon: Array<Double?>): Double {
-        var total = 0.0
-        for (index in 1 until lat.size) {
-            if (!Geo.isValidCoordinate(lat[index - 1], lon[index - 1]) ||
-                !Geo.isValidCoordinate(lat[index], lon[index])
-            ) {
-                continue
+    private fun repairMultiPath(input: List<TrackPoint>, speedLimitStats: Double): FixResult {
+        val n = input.size
+        val lat = Array<Double?>(n) { input[it].lat }
+        val lon = Array<Double?>(n) { input[it].lon }
+        val ele = Array<Double?>(n) { input[it].ele }
+        val coordinateChanged = BooleanArray(n)
+        val elevationFilled = BooleanArray(n)
+        val warnings = mutableSetOf(FixWarning.REFERENCE_SEGMENTS)
+        val fillElevation = settings.fillMissingElevation
+        val valid = BooleanArray(n) { input[it].hasCoordinates }
+        val distanceBefore = distanceOfPoints(input)
+        val maxJumpBefore = maxConsecutiveDistance(input)
+        val totalLength = reference.totalLength
+        val d = rawDistancePrefix(input)
+        val totalD = d[n - 1] - d[0]
+        val scale = if (totalD > 1.0) totalLength / totalD else 0.0
+        val u = DoubleArray(n) { (d[it] - d[0]) * scale }
+        var fixed = 0
+        for (i in 0 until n) {
+            val vtx = sampleReferenceOnePass(u[i]) ?: continue
+            if (!Geo.isValidCoordinate(vtx.lat, vtx.lon)) continue
+            if (valid[i]) {
+                val dist = Geo.distanceMeters(input[i].lat!!, input[i].lon!!, vtx.lat, vtx.lon)
+                if (dist <= threshold + 1e-6) continue
             }
-            total += Geo.distanceMeters(
-                lat[index - 1]!!, lon[index - 1]!!, lat[index]!!, lon[index]!!
-            )
+            lat[i] = vtx.lat
+            lon[i] = vtx.lon
+            coordinateChanged[i] = true
+            fixed++
+            if (fillElevation && ele[i] == null && vtx.ele != null) {
+                ele[i] = vtx.ele
+                elevationFilled[i] = true
+            }
         }
-        return total
+        val inserted = buildGapPoints(input, u, fillElevation) { sampleReferenceOnePass(it) }
+            .map { InsertedPoint(it.afterIndex, it.lat, it.lon, it.ele, it.time) }
+        if (fixed > n / 2) warnings.add(FixWarning.LARGE_CHANGES)
+        return FixResult(
+            lat = lat, lon = lon, ele = ele,
+            coordinateChanged = coordinateChanged,
+            elevationFilled = elevationFilled,
+            stats = makeStats(
+                totalPoints = n + inserted.size,
+                fixedCoordinates = fixed,
+                missingCoordinates = 0,
+                filledElevations = elevationFilled.count { it },
+                problemBlocks = if (fixed > 0) 1 else 0,
+                unresolvedPoints = 0,
+                maxDeviationBefore = 0.0,
+                maxDeviationCapped = false,
+                maxJumpBefore = maxJumpBefore,
+                distanceBefore = distanceBefore,
+                distanceAfter = distanceWithInserted(lat, lon, inserted),
+                speedLimit = speedLimitStats,
+                insertedPoints = inserted.size
+            ),
+            warnings = warnings,
+            inserted = inserted
+        )
     }
 }

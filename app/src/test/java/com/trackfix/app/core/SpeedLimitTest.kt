@@ -22,26 +22,26 @@ class SpeedLimitTest {
     }
 
     @Test
-    fun runningLimitIsThreeTimesTheAverage() {
+    fun runningLimitIsFortyFiveKilometersPerHour() {
         val points = track(3.0)
 
         assertEquals(3.0, SpeedLimit.averageMetersPerSecond(points), 0.01)
-        assertEquals(9.0, SpeedLimit.maxMetersPerSecond(points, "Running"), 0.05)
+        assertEquals(45.0 / 3.6, SpeedLimit.maxMetersPerSecond(points, "Running"), 0.001)
     }
 
     @Test
-    fun cyclingLimitIsFiveTimesTheAverage() {
+    fun cyclingLimitIsOneHundredKilometersPerHour() {
         val points = track(5.5)
 
-        assertEquals(27.5, SpeedLimit.maxMetersPerSecond(points, "Biking"), 0.05)
+        assertEquals(100.0 / 3.6, SpeedLimit.maxMetersPerSecond(points, "Biking"), 0.001)
     }
 
     @Test
     fun unknownTypeUsesMedianSpeedToPickCycling() {
         val points = track(6.0)
 
-        // 21.6 km/h is faster than a normal run, so the cycling factor wins.
-        assertEquals(30.0, SpeedLimit.maxMetersPerSecond(points, null), 0.05)
+        // 21.6 km/h is faster than a normal run, so the cycling limit wins.
+        assertEquals(100.0 / 3.6, SpeedLimit.maxMetersPerSecond(points, null), 0.001)
     }
 
     @Test

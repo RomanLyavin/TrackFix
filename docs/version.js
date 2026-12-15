@@ -1,2 +1,2 @@
 // Single source of the version label shown by the web app.
-export const WEB_VERSION = '1.9.1';
+export const WEB_VERSION = '1.9.0';

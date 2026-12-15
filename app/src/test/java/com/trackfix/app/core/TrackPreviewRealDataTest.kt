@@ -51,25 +51,29 @@ class TrackPreviewRealDataTest {
             referenceBytes = reference,
             settings = FixSettings(30.0, fillMissingElevation = true)
         )
-        assertEquals(2119, result.stats.totalPoints)
-        assertEquals(2, result.stats.frozenRuns)
-        assertEquals(826, result.stats.frozenCoordinates)
+        assertEquals(2119 + result.stats.insertedPoints, result.stats.totalPoints)
 
         val preview = TrackPreviewBuilder.fromFixResult(source, result.outputBytes)
         assertNotNull(preview)
-        assertEquals(2119, preview!!.totalPoints)
+        assertEquals(result.stats.totalPoints, preview!!.totalPoints)
         val changedInPreview = preview.points.count { it.changed }
         val before = FixEngine.parseTrackFile(source).points
         val after = FixEngine.parseTrackFile(result.outputBytes).points
-        val expectedChanged = after.indices.count { i ->
-            before[i].lat != after[i].lat || before[i].lon != after[i].lon
+        val expectedChangedAt = BooleanArray(after.size)
+        var sourceIndex = 0
+        for (i in after.indices) {
+            if (sourceIndex >= before.size) break
+            val original = before[sourceIndex]
+            val current = after[i]
+            if (original.time != current.time) continue
+            expectedChangedAt[i] = original.lat != current.lat || original.lon != current.lon
+            sourceIndex++
         }
+        assertEquals("all source points are present in order", before.size, sourceIndex)
         assertTrue("repaired points must be highlighted", changedInPreview > 0)
-        assertTrue("coordinates actually changed", expectedChanged > 0)
+        assertTrue("coordinates actually changed", expectedChangedAt.any { it })
         val mismatches = preview.points.count { sampled ->
-            val i = sampled.index
-            val expected = before[i].lat != after[i].lat || before[i].lon != after[i].lon
-            sampled.changed != expected
+            sampled.changed != expectedChangedAt[sampled.index]
         }
         assertEquals(0, mismatches)
     }

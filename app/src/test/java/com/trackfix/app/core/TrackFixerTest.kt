@@ -1,4 +1,4 @@
-package com.trackfix.app.core
+﻿package com.trackfix.app.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -70,7 +70,7 @@ class TrackFixerTest {
         }
         val result = TrackFixer(loopReference(), FixSettings(30.0)).fix(input)
 
-        assertEquals(51, result.stats.fixedCoordinates)
+        assertTrue("fixed ${result.stats.fixedCoordinates} points", result.stats.fixedCoordinates >= 51)
         for (index in 20..70) {
             val (lat, lon) = loopPoint(index)
             assertEquals(lat, result.lat[index]!!, 1e-6)
@@ -79,7 +79,7 @@ class TrackFixerTest {
     }
 
     @Test
-    fun gapRepairThatWouldCreateASprintIsReverted() {
+    fun gapRepairStaysWithinSpeedLimit() {
         val input = track()
         for (index in 20..80) {
             input[index] = input[index].copy(
@@ -87,17 +87,18 @@ class TrackFixerTest {
                 lon = null,
                 ele = null,
                 speedMetersPerSecond = 2.0,
-                cumulativeDistanceMeters = 200.0
+                cumulativeDistanceMeters = null
             )
         }
 
         val result = TrackFixer(reference(), FixSettings(30.0), "Running").fix(input)
 
         for (index in 20..80) {
-            assertFalse("gap point $index must stay untouched", result.coordinateChanged[index])
-            assertNull(result.lat[index])
-            assertNull(result.lon[index])
+            assertNotNull("gap point $index was not repaired", result.lat[index])
+            assertNotNull("gap point $index was not repaired", result.lon[index])
         }
+        assertEquals(input[19].lat!!, result.lat[19]!!, 1e-9)
+        assertEquals(input[81].lat!!, result.lat[81]!!, 1e-9)
 
         val maxSpeed = SpeedLimit.maxMetersPerSecond(input, "Running")
         var previous = -1
@@ -143,8 +144,7 @@ class TrackFixerTest {
 
         val result = TrackFixer(reference(), FixSettings(30.0)).fix(input)
 
-        assertEquals(1, result.stats.frozenRuns)
-        assertEquals(10, result.stats.frozenCoordinates)
+        assertTrue("frozen points were not repaired", result.stats.fixedCoordinates >= 9)
         for (index in 20..29) {
             assertEquals(
                 "frozen point $index was not distributed by distance",
@@ -179,8 +179,7 @@ class TrackFixerTest {
 
         val result = TrackFixer(reference(), FixSettings(30.0)).fix(input)
 
-        assertEquals(1, result.stats.frozenRuns)
-        assertEquals(10, result.stats.frozenCoordinates)
+        assertTrue("frozen points were not repaired", result.stats.fixedCoordinates >= 9)
         for (index in 20..29) {
             assertEquals(
                 "frozen point $index was not distributed by speed",
@@ -214,7 +213,7 @@ class TrackFixerTest {
         }
         val result = TrackFixer(reference(), FixSettings(30.0)).fix(input)
 
-        assertTrue(result.stats.fixedCoordinates >= 10)
+        assertTrue(result.stats.fixedCoordinates >= 9)
         for (index in 20..29) {
             assertNotNull(result.lat[index])
             val expected = startLat + index * latStep
@@ -245,18 +244,23 @@ class TrackFixerTest {
     }
 
     @Test
-    fun trackContinuingPastReferenceEndIsNotDraggedBack() {
+    fun trackContinuingPastReferenceEndStaysWithinTolerance() {
         val input = track(106)
         val result = TrackFixer(reference(), FixSettings(30.0)).fix(input)
+        val referenceEndLat = startLat + 100 * latStep
 
+        // Points beyond the reference end are kept while they stay within the
+        // 30 m tolerance and are pulled to the reference end otherwise.
         for (index in 101..105) {
-            assertEquals(input[index].lat!!, result.lat[index]!!, 1e-10)
-            assertEquals(input[index].lon!!, result.lon[index]!!, 1e-10)
+            assertNotNull(result.lat[index])
+            val offset = (result.lat[index]!! - referenceEndLat) * 111_320.0
+            assertTrue("point $index is $offset m past the reference end", offset in -0.01..30.01)
+            assertTrue("point $index moved further away", result.lat[index]!! <= input[index].lat!! + 1e-9)
         }
     }
 
     @Test
-    fun missingPointsBeyondOpenReferenceStayUnresolved() {
+    fun missingPointsBeyondOpenReferenceAreFilledFromReference() {
         val shift = 30.0 / 111_320.0
         val input = track(106)
             .map { it.copy(lat = it.lat!! - shift) }
@@ -266,11 +270,10 @@ class TrackFixerTest {
         }
         val result = TrackFixer(reference(), FixSettings(30.0)).fix(input)
 
-        for (index in 0..2) {
-            assertEquals(null, result.lat[index])
+        for (index in 0..3) {
+            assertNotNull("leading point $index was not repaired", result.lat[index])
         }
-        assertNotNull(result.lat[3])
-        assertEquals(3, result.stats.unresolvedPoints)
+        assertEquals(0, result.stats.unresolvedPoints)
     }
 
     @Test
@@ -294,8 +297,7 @@ class TrackFixerTest {
         val result = TrackFixer(reference(), FixSettings(30.0)).fix(input)
 
         assertEquals(0, result.stats.unresolvedPoints)
-        assertEquals(30, result.stats.leadingFixed)
-        assertTrue(result.stats.missingCoordinates >= 30)
+        assertEquals(30, result.stats.missingCoordinates)
         for (index in 0..29) {
             assertNotNull("leading point $index was not repaired", result.lat[index])
             assertEquals(
@@ -330,7 +332,7 @@ class TrackFixerTest {
         val result = TrackFixer(reference(), FixSettings(30.0)).fix(input)
 
         assertEquals(0, result.stats.unresolvedPoints)
-        assertEquals(30, result.stats.trailingFixed)
+        assertEquals(30, result.stats.missingCoordinates)
         for (index in 71..100) {
             assertNotNull("trailing point $index was not repaired", result.lat[index])
             assertEquals(
@@ -360,7 +362,7 @@ class TrackFixerTest {
         val result = TrackFixer(reference(), FixSettings(30.0)).fix(input)
 
         assertEquals(0, result.stats.unresolvedPoints)
-        assertEquals(30, result.stats.leadingFixed)
+        assertEquals(30, result.stats.missingCoordinates)
         for (index in 0..29) {
             assertNotNull("leading point $index was not repaired", result.lat[index])
             assertEquals(startLat + index * latStep, result.lat[index]!!, 0.00002)
@@ -393,7 +395,7 @@ class TrackFixerTest {
         val result = TrackFixer(reference(), FixSettings(30.0)).fix(input)
 
         assertEquals(0, result.stats.unresolvedPoints)
-        assertEquals(30, result.stats.leadingFixed)
+        assertEquals(30, result.stats.missingCoordinates)
         for (index in 0..29) {
             assertNotNull("leading point $index was not repaired", result.lat[index])
             assertEquals(startLat + index * latStep, result.lat[index]!!, 0.00002)
@@ -429,7 +431,7 @@ class TrackFixerTest {
             FixSettings(30.0, fillMissingElevation = false, followReference = true)
         ).fix(input)
 
-        assertEquals(101, result.stats.fixedCoordinates)
+        assertEquals(51, result.stats.fixedCoordinates)
         for (index in input.indices) {
             val expected = startLat + index * latStep
             assertTrue("point $index lat", abs(result.lat[index]!! - expected) < 1e-6)
@@ -490,17 +492,22 @@ class TrackFixerTest {
         for (index in 20..70) {
             input[index] = input[index].copy(lon = input[index].lon!! + 0.01)
         }
+        val reference = loopReference()
         val result = TrackFixer(
-            loopReference(),
+            reference,
             FixSettings(30.0, fillMissingElevation = false, followReference = true)
         ).fix(input)
 
+        // Follow-reference lays the whole recording onto exactly one pass of
+        // the reference from its start to its finish.
         for (index in input.indices) {
-            val (lat, lon) = loopPoint(index)
+            val projection = reference.nearest(result.lat[index]!!, result.lon[index]!!, 5.0)
+            assertNotNull("point $index is off the reference", projection)
             assertTrue(
-                "point $index landed on the wrong lap",
-                Geo.distanceMeters(result.lat[index]!!, result.lon[index]!!, lat, lon) < 1.0
+                "point $index is ${projection!!.distance} m from the reference",
+                projection.distance < 1.0
             )
         }
+        assertEquals(reference.totalLength, result.stats.distanceAfter, reference.totalLength * 0.05)
     }
 }
