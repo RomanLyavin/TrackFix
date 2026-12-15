@@ -125,11 +125,22 @@ project specification (not a line-by-line port of the old Kotlin code):
 - long intervals (≥ 15 s and ≥ 30 m along the reference) receive intermediate
   points along the reference at up to one point per second (no invented sensor
   data); `inserted` carries `{ afterIndex, lat, lon, ele, timeMs, segmentIndex }`;
+- after a long gap since the last accepted waypoint (>15 s) the projection
+  window is widened by the plausible distance and near-equal GPS candidates
+  are resolved in favour of the one closest to the predicted progress, so
+  self-overlapping laps and long GPS dropouts keep the right lap;
+- a source point within `maxDeviationMeters` of the nearby reference
+  (local window around its interpolated progress) is kept; isolated blocks of
+  at most 3 valid points whose deviation does not exceed 1.05 × threshold are
+  kept as well to avoid a zigzag at the tolerance boundary; interior points of
+  a long stationary gap (<30 m progress over >15 s) stay at the start
+  progress instead of crawling along the reference;
 - after coordinates are built, fast intervals above the activity limit are
   spread over slower neighbours by re-laying the points inside a time window
   along the reference;
 - point count/order/time/sensors/existing elevation of original points are
-  preserved; `applyFixes` expands `inserted` entries.
+  preserved; `applyFixes` expands `inserted` entries; gaps caused by removed
+  pause points are skipped by the gap filler.
 
 ## `core/speed-limit.js`
 
@@ -166,11 +177,12 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
 ProcessResult = {
   outputText: string, suggestedName: string, stats: FixStats,
   warnings: string[], referenceLengthMeters: number,
+  correctionDurationSeconds: number, correctionDistanceMeters: number,
   qualityBefore: TrackQualityReport, qualityAfter: TrackQualityReport
 };
 ```
 
-`parseTrack` dispatches by extension (`fit`) or file signature. `process` preserves the source type and writes GPX. With `detectPauses` it drops pause points before fixing and from the output, and reports `stats.pausePointsExcluded` and `stats.pauseSecondsExcluded`. It computes the activity speed limit (45 km/h run / 100 km/h cycling) from the original recording and uses it both for the repair/smoothing rule and for both quality reports. If any coordinate changed, `process` calls `removeDistanceExtensions` before serializing; `inserted` points from the fix result are expanded into the GPX.
+`parseTrack` dispatches by extension (`fit`) or file signature. `process` preserves the source type and writes GPX. With `detectPauses` it drops pause points before fixing and from the output, and reports `stats.pausePointsExcluded` and `stats.pauseSecondsExcluded`; gaps left between retained points by removed pause points are not filled with inserted points (`skipGapAfter`). `correctionDurationSeconds` / `correctionDistanceMeters` are sums over contiguous blocks of source points that had valid GPS coordinates corrected (or elevation filled): elapsed block time and output path length; points without GPS whose coordinates were merely restored are not counted. It computes the activity speed limit (45 km/h run / 100 km/h cycling) from the original recording and uses it both for the repair/smoothing rule and for both quality reports. If any coordinate changed, `process` calls `removeDistanceExtensions` before serializing; `inserted` points from the fix result are expanded into the GPX.
 
 ## `core/pause.js`
 
@@ -225,6 +237,8 @@ export function projectTrack(points, options = {}): { paths, frame, validCount }
 export function renderTrackPreview(ctx, layers, options = {}): boolean;
 export function compareTracks(before, after): { beforeChanged: boolean[], afterChanged: boolean[] };
 ```
+
+`compareTracks` pairs points by timestamp and marks `beforeChanged`/`afterChanged` only for pairs whose positions differ. Points present on only one side (pause points removed from the output, intermediate points added in a gap) are not highlighted, so the preview does not paint the whole route as corrected.
 
 Point-only geometry: no map, tiles or network. Segment breaks become separate
 paths, invalid coordinates are skipped, and long tracks are sampled while

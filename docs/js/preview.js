@@ -246,7 +246,12 @@ function samePosition(a, b) {
   return dx * dx + dy * dy < 1e-10;
 }
 
-/** Highlight points removed from `before` and points introduced in `after`. */
+/**
+ * Highlight points whose coordinates changed. Points present on only one side
+ * (pause points removed from the output, intermediate points added in a long
+ * gap) are not treated as corrections: otherwise removing pauses would paint
+ * almost the whole route as changed.
+ */
 export function compareTracks(before, after) {
   const previous = Array.isArray(before) ? before : [];
   const current = Array.isArray(after) ? after : [];
@@ -263,15 +268,13 @@ export function compareTracks(before, after) {
   const used = new Set();
   previous.forEach((point, index) => {
     const candidates = afterByTime.get(timeKey(point, index)) || [];
-    const match = candidates.find((candidate) =>
-      !used.has(candidate) && samePosition(point, current[candidate])
-    );
-    if (match == null) beforeChanged[index] = true;
-    else used.add(match);
-  });
-
-  current.forEach((_, index) => {
-    if (!used.has(index)) afterChanged[index] = true;
+    const match = candidates.find((candidate) => !used.has(candidate));
+    if (match == null) return;
+    used.add(match);
+    if (!samePosition(point, current[match])) {
+      beforeChanged[index] = true;
+      afterChanged[match] = true;
+    }
   });
   return { beforeChanged, afterChanged };
 }

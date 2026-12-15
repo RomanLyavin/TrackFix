@@ -164,18 +164,41 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
   const pause = settings && settings.detectPauses ? pauseMask(sourcePoints) : [];
   let pausePointsExcluded = 0;
   let pauseSecondsExcluded = 0;
+  let calculationPoints = sourcePoints;
+  let skipGapAfter = null;
   if (pause.length) {
     pauseSecondsExcluded = pauseSeconds(sourcePoints, pause);
     for (let index = 0; index < sourcePoints.length; index++) {
       if (pause[index]) pausePointsExcluded++;
     }
-    if (pausePointsExcluded > 0) original.points = continuousSourceDistance(sourcePoints, pause);
+    if (pausePointsExcluded > 0) {
+      original.points = continuousSourceDistance(sourcePoints, pause);
+      calculationPoints = original.points;
+      // A gap left by removing pause points must not be filled with invented
+      // intermediate points: that would put the removed pause time back into
+      // the output as new points and mark the whole track as corrected.
+      skipGapAfter = new Set();
+      let previousOriginalIndex = -1;
+      let keptIndex = 0;
+      for (let index = 0; index < sourcePoints.length; index++) {
+        if (pause[index]) continue;
+        if (previousOriginalIndex >= 0 && index - previousOriginalIndex > 1) {
+          skipGapAfter.add(keptIndex - 1);
+        }
+        previousOriginalIndex = index;
+        keptIndex++;
+      }
+    }
   }
 
+  const calculationHadCoordinates = calculationPoints.map((point) =>
+    Geo.isValidCoordinate(point.lat ?? null, point.lon ?? null)
+  );
   const result = fixTrack(original.points, reference, {
     ...(settings || {}),
     activityType: original.type ?? null,
-    speedLimitMetersPerSecond: speedLimit
+    speedLimitMetersPerSecond: speedLimit,
+    skipGapAfter
   });
   // applyFixes changes only lat/lon/ele. Point count, order, time, sensors,
   // <type> and every other part of the source document remain untouched.
@@ -193,32 +216,41 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
     speedLimit
   );
 
-  // Summary of the corrections: the elapsed time span of the points whose
-  // coordinates or elevations changed, and the distance the output route
-  // gained over the source.
-  let firstTouched = -1;
-  let lastTouched = -1;
-  for (let i = 0; i < (result.coordinateChanged || []).length; i++) {
-    if (result.coordinateChanged[i] ||
-        (result.elevationFilled && result.elevationFilled[i])) {
-      if (firstTouched < 0) firstTouched = i;
-      lastTouched = i;
-    }
-  }
+  // Summary of the corrections: sum of the elapsed durations and the output
+  // path lengths over contiguous blocks of source points that had coordinates
+  // or elevations corrected (points without GPS whose coordinates were merely
+  // restored are not counted as a corrected segment).
   let correctionDurationSeconds = 0.0;
-  if (firstTouched >= 0 && lastTouched >= firstTouched) {
-    // sourcePoints keeps the original indices; original.points may already
-    // contain the intermediate points inserted by the repair.
-    const startTime = sourcePoints[firstTouched]?.timeMs ?? null;
-    const endTime = sourcePoints[lastTouched]?.timeMs ?? null;
-    if (startTime !== null && endTime !== null && endTime > startTime) {
-      correctionDurationSeconds = (endTime - startTime) / 1000.0;
-    }
+  let correctionDistanceMeters = 0.0;
+  const resultLength = (result.coordinateChanged || []).length;
+  const touched = new Array(resultLength).fill(false);
+  for (let i = 0; i < resultLength; i++) {
+    const changed = result.coordinateChanged[i] ||
+      (result.elevationFilled && result.elevationFilled[i]);
+    if (!changed) continue;
+    if (!calculationHadCoordinates[i]) continue;
+    touched[i] = true;
   }
-  const correctionDistanceMeters = Math.max(
-    0.0,
-    (result.stats?.distanceAfter ?? 0) - (result.stats?.distanceBefore ?? 0)
-  );
+  let index = 0;
+  while (index < resultLength) {
+    if (!touched[index]) { index++; continue; }
+    let end = index;
+    while (end + 1 < resultLength && touched[end + 1]) end++;
+    const startTime = calculationPoints[index]?.timeMs ?? null;
+    const endTime = calculationPoints[end]?.timeMs ?? null;
+    if (startTime !== null && endTime !== null && endTime > startTime) {
+      correctionDurationSeconds += (endTime - startTime) / 1000.0;
+    }
+    for (let k = index + 1; k <= end; k++) {
+      if (Geo.isValidCoordinate(result.lat[k - 1] ?? null, result.lon[k - 1] ?? null) &&
+          Geo.isValidCoordinate(result.lat[k] ?? null, result.lon[k] ?? null)) {
+        correctionDistanceMeters += Geo.distanceMeters(
+          result.lat[k - 1], result.lon[k - 1], result.lat[k], result.lon[k]
+        );
+      }
+    }
+    index = end + 1;
+  }
 
   return {
     outputText,

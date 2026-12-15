@@ -244,14 +244,14 @@ function sampleRoute(route, u, closed = route.closed) {
  * Closest point on the reference polyline inside the progress window
  * [u - tol, u + tol].  For closed routes the window is unwrapped periodically.
  */
-function projectNear(route, u, lat, lon, tol) {
+function projectNear(route, u, lat, lon, tol, tieMargin = 0.0) {
   const L = route.totalLength;
   const cum = route.cumulative;
   const verts = route.vertices;
   const closed = route.closed;
   const lastSeg = verts.length - 2;
   if (lastSeg < 0) return null;
-  let best = null;
+  const candidates = [];
   const evalSegment = (idx, shift, lo, hi) => {
     const a = verts[idx];
     const b = verts[idx + 1];
@@ -269,9 +269,7 @@ function projectNear(route, u, lat, lon, tol) {
     const projLon = a.lon + (b.lon - a.lon) * t;
     const dist = t === p.t ? p.distance : Geo.distanceMeters(lat, lon, projLat, projLon);
     const sGlobal = segStart + t * segLen;
-    if (!best || dist < best.distance) {
-      best = { u: sGlobal, distance: dist, lat: projLat, lon: projLon };
-    }
+    candidates.push({ u: sGlobal, distance: dist, lat: projLat, lon: projLon });
   };
   if (!closed) {
     const a = Math.max(0, u - tol);
@@ -303,6 +301,26 @@ function projectNear(route, u, lat, lon, tol) {
         else hi = mid;
       }
       for (let idx = lo; idx <= lastSeg && cum[idx] <= lb; idx++) evalSegment(idx, shift, a, b);
+    }
+  }
+  if (candidates.length === 0) return null;
+  let minDistance = Infinity;
+  for (const candidate of candidates) {
+    if (candidate.distance < minDistance) minDistance = candidate.distance;
+  }
+  let best = null;
+  let bestDelta = Infinity;
+  for (const candidate of candidates) {
+    if (tieMargin > 0 && candidate.distance > minDistance + tieMargin) continue;
+    const delta = Math.abs(candidate.u - u);
+    if (tieMargin > 0) {
+      if (delta < bestDelta - 1e-9 ||
+          (Math.abs(delta - bestDelta) <= 1e-9 && (!best || candidate.distance < best.distance))) {
+        best = candidate;
+        bestDelta = delta;
+      }
+    } else if (!best || candidate.distance < best.distance) {
+      best = candidate;
     }
   }
   return best;
@@ -431,10 +449,11 @@ function derivedDistancePrefix(points, limit) {
  * per recorded second at most, timestamps interpolated linearly, no invented
  * sensor data.
  */
-function buildGapPoints(points, progress, sampleAt, fillElevation) {
+function buildGapPoints(points, progress, sampleAt, fillElevation, skipGapAfter = null) {
   const inserted = [];
   for (let i = 1; i < points.length; i++) {
     if (points[i].segmentIndex !== points[i - 1].segmentIndex) continue;
+    if (skipGapAfter && skipGapAfter.has(i - 1)) continue;
     const dt = secondsBetween(points[i - 1].timeMs, points[i].timeMs);
     if (dt === null || dt < 15.0) continue;
     const du = progress[i] - progress[i - 1];
@@ -573,7 +592,7 @@ function followByReference(input, reference, settings, cycling, speedLimitStats)
   }
 
   const inserted = buildGapPoints(
-    input, s, sampleAt, fillElevation
+    input, s, sampleAt, fillElevation, settings.skipGapAfter
   );
   for (const entry of inserted) delete entry._u;
 
@@ -710,13 +729,19 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
       const deltaD = Math.max(0.0, D[i] - D[lastIdx]);
       const expectedMove = deltaD * k;
       const predicted = lastU + dir * expectedMove;
-      const tol = expectedMove <= 40
+      let tol = expectedMove <= 40
         ? Math.max(25.0, 0.15 * expectedMove + 10.0)
         : expectedMove <= 400
           ? Math.max(30.0, 0.25 * expectedMove)
           : Math.max(60.0, 0.45 * expectedMove);
-      const proj = projectNear(route, predicted, input[i].lat, input[i].lon, tol);
       const dtLast = secondsBetween(input[lastIdx].timeMs, input[i].timeMs);
+      const afterGap = dtLast !== null && dtLast > 15.0;
+      if (afterGap) {
+        tol = Math.max(tol, Math.min(L, dtLast * progressLimit));
+      }
+      const proj = projectNear(
+        route, predicted, input[i].lat, input[i].lon, tol, afterGap ? 10.0 : 0.0
+      );
       const speedNeeded = dtLast !== null && dtLast > 0.1 && proj
         ? (dir * (proj.u - lastU)) / dtLast : 0.0;
       const movesForward = proj && (dir > 0 ? proj.u >= lastU - 1.0 : proj.u <= lastU + 1.0);
@@ -855,12 +880,16 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
       const a = wpIdx[w];
       const b = wpIdx[w + 1];
       const dt = (input[b].timeMs - input[a].timeMs) / 1000.0;
-      for (let i = a + 1; i < b; i++) {
-        let frac;
-        if (dt > 0) frac = (input[i].timeMs - input[a].timeMs) / 1000.0 / dt;
-        else frac = (i - a) / (b - a);
-        frac = clamp(frac, 0, 1);
-        u[i] = best.u[a] + (best.u[b] - best.u[a]) * frac;
+      if (dt > 15.0 && Math.abs(best.u[b] - best.u[a]) < 30.0) {
+        for (let i = a + 1; i < b; i++) u[i] = best.u[a];
+      } else {
+        for (let i = a + 1; i < b; i++) {
+          let frac;
+          if (dt > 0) frac = (input[i].timeMs - input[a].timeMs) / 1000.0 / dt;
+          else frac = (i - a) / (b - a);
+          frac = clamp(frac, 0, 1);
+          u[i] = best.u[a] + (best.u[b] - best.u[a]) * frac;
+        }
       }
     }
     const t0 = input[0].timeMs;
@@ -919,6 +948,7 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
   const outLat = input.map((p) => p.lat);
   const outLon = input.map((p) => p.lon);
   const changedSeed = new Array(n).fill(false);
+  const validDeviation = new Array(n).fill(Infinity);
   let fixedCoordinates = 0;
   let missingCoordinates = 0;
   for (let i = 0; i < n; i++) {
@@ -927,6 +957,18 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     if (valid[i] && !frozen[i]) {
       const dist = Geo.distanceMeters(input[i].lat, input[i].lon, vtx.lat, vtx.lon);
       if (dist <= threshold + 1e-6) continue;
+      // The interpolated progress may be a few metres off; keep the source
+      // point when it lies within the tolerance of the reference nearby.
+      // Otherwise a 9 m deviation next to a 10 m threshold turns into a
+      // visible zigzag when isolated points snap onto the reference line.
+      const local = projectNear(
+        route, u[i], input[i].lat, input[i].lon, Math.max(threshold, 30.0)
+      );
+      if (local && local.distance <= threshold + 1e-6) {
+        u[i] = local.u;
+        continue;
+      }
+      validDeviation[i] = local ? local.distance : dist;
     } else if (!valid[i]) {
       missingCoordinates++;
     }
@@ -935,9 +977,35 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     changedSeed[i] = true;
     fixedCoordinates++;
   }
+  // A tiny isolated block whose deviation only barely exceeds the threshold
+  // (GPS wobble around the tolerance boundary) makes a visible zigzag when
+  // snapped onto the reference.  Keep it when the surrounding points are
+  // already within tolerance.
+  for (let i = 0; i < n; i++) {
+    if (!(changedSeed[i] && valid[i] && !frozen[i])) continue;
+    let end = i;
+    while (end + 1 < n && changedSeed[end + 1] && valid[end + 1] && !frozen[end + 1]) end++;
+    const length = end - i + 1;
+    let maxDeviation = 0.0;
+    for (let k = i; k <= end; k++) {
+      maxDeviation = Math.max(maxDeviation, validDeviation[k]);
+    }
+    const leftKept = i === 0 || (valid[i - 1] && !changedSeed[i - 1]);
+    const rightKept = end === n - 1 || (valid[end + 1] && !changedSeed[end + 1]);
+    if (length <= 3 && leftKept && rightKept && maxDeviation <= threshold * 1.05 + 1e-6) {
+      for (let k = i; k <= end; k++) {
+        outLat[k] = input[k].lat;
+        outLon[k] = input[k].lon;
+        changedSeed[k] = false;
+        fixedCoordinates--;
+      }
+    }
+    i = end;
+  }
 
   const inserted = buildGapPoints(
-    input, u, (value) => sampleRoute(route, value, closed), fillElevation
+    input, u, (value) => sampleRoute(route, value, closed), fillElevation,
+    settings.skipGapAfter
   );
 
   // Speed repair ("размазать" a fast interval over slower neighbours):
@@ -1136,7 +1204,8 @@ function repairMultiPath(input, reference, settings, speedLimitStats) {
     }
   }
   const inserted = buildGapPoints(
-    input, u, (value) => sampleReferenceOnePass(reference, value), fillElevation
+    input, u, (value) => sampleReferenceOnePass(reference, value), fillElevation,
+    settings.skipGapAfter
   );
   for (const e of inserted) delete e._u;
   if (fixed > Math.floor(n / 2)) warnings.add(FIX_WARNINGS.LARGE_CHANGES);
@@ -1219,7 +1288,8 @@ export function fixTrack(input, reference, settings = {}) {
     speedLimitMetersPerSecond: finite(settings.speedLimitMetersPerSecond) &&
       settings.speedLimitMetersPerSecond > 0.0
       ? settings.speedLimitMetersPerSecond
-      : null
+      : null,
+    skipGapAfter: settings.skipGapAfter instanceof Set ? settings.skipGapAfter : null
   };
   return new TrackFixer(reference, resolved).fix(input || []);
 }

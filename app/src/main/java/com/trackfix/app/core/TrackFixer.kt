@@ -112,7 +112,8 @@ class TrackFixer(
     private val reference: ReferencePath,
     private val settings: FixSettings,
     private val activityType: String? = null,
-    private val speedLimitMetersPerSecond: Double? = null
+    private val speedLimitMetersPerSecond: Double? = null,
+    private val skipGapAfter: BooleanArray? = null
 ) {
     private val threshold: Double get() = settings.maxDeviationMeters.coerceIn(1.0, 500.0)
 
@@ -192,14 +193,15 @@ class TrackFixer(
         u: Double,
         lat: Double,
         lon: Double,
-        tol: Double
+        tol: Double,
+        tieMargin: Double = 0.0
     ): LocalProjection? {
         val total = route.totalLength
         val cum = route.cumulative
         val verts = route.vertices
         val lastSeg = verts.size - 2
         if (lastSeg < 0) return null
-        var best: LocalProjection? = null
+        val candidates = ArrayList<LocalProjection>()
 
         fun evalSegment(idx: Int, shift: Double, lo: Double, hi: Double) {
             val a = verts[idx]
@@ -218,10 +220,7 @@ class TrackFixer(
             val projLon = a.lon + (b.lon - a.lon) * t
             val dist = if (t == p.t) p.distance else Geo.distanceMeters(lat, lon, projLat, projLon)
             val sGlobal = segStart + t * segLen
-            val current = best
-            if (current == null || dist < current.distance) {
-                best = LocalProjection(sGlobal, dist, projLat, projLon)
-            }
+            candidates.add(LocalProjection(sGlobal, dist, projLat, projLon))
         }
 
         if (!route.closed) {
@@ -260,6 +259,24 @@ class TrackFixer(
                     evalSegment(idx, shift, a, b)
                     idx++
                 }
+            }
+        }
+        if (candidates.isEmpty()) return null
+        val minDistance = candidates.minOf { it.distance }
+        var best: LocalProjection? = null
+        var bestDelta = Double.POSITIVE_INFINITY
+        for (candidate in candidates) {
+            if (tieMargin > 0.0 && candidate.distance > minDistance + tieMargin) continue
+            if (tieMargin > 0.0) {
+                val delta = abs(candidate.u - u)
+                if (delta < bestDelta - 1e-9 ||
+                    (abs(delta - bestDelta) <= 1e-9 && (best == null || candidate.distance < best!!.distance))
+                ) {
+                    best = candidate
+                    bestDelta = delta
+                }
+            } else if (best == null || candidate.distance < best!!.distance) {
+                best = candidate
             }
         }
         return best
@@ -472,6 +489,7 @@ class TrackFixer(
             val prev = points[i - 1]
             val current = points[i]
             if (prev.segmentIndex != current.segmentIndex) continue
+            if (skipGapAfter != null && i - 1 < skipGapAfter.size && skipGapAfter[i - 1]) continue
             val t0 = timeMs(prev) ?: continue
             val t1 = timeMs(current) ?: continue
             val dt = (t1 - t0) / 1000.0
@@ -755,15 +773,22 @@ class TrackFixer(
                 val deltaD = max(0.0, d[i] - d[lastIdx])
                 val expectedMove = deltaD * k
                 val predicted = lastU + dir * expectedMove
-                val tol = when {
+                var tol = when {
                     expectedMove <= 40.0 -> max(25.0, 0.15 * expectedMove + 10.0)
                     expectedMove <= 400.0 -> max(30.0, 0.25 * expectedMove)
                     else -> max(60.0, 0.45 * expectedMove)
                 }
-                val proj = projectNear(route, predicted, input[i].lat!!, input[i].lon!!, tol)
                 val dtLast = secondsBetween(
                     times[lastIdx].takeIf { it != Long.MIN_VALUE },
                     times[i].takeIf { it != Long.MIN_VALUE }
+                )
+                val afterGap = dtLast != null && dtLast > 15.0
+                if (afterGap) {
+                    tol = max(tol, min(total, dtLast!! * progressLimit))
+                }
+                val proj = projectNear(
+                    route, predicted, input[i].lat!!, input[i].lon!!, tol,
+                    if (afterGap) 10.0 else 0.0
                 )
                 val speedNeeded = if (dtLast != null && dtLast > 0.1 && proj != null) {
                     dir * (proj.u - lastU) / dtLast
@@ -923,14 +948,18 @@ class TrackFixer(
                 val ta = times[a].takeIf { it != Long.MIN_VALUE }
                 val tb = times[b].takeIf { it != Long.MIN_VALUE }
                 val dt = if (ta != null && tb != null) (tb - ta) / 1000.0 else 0.0
-                for (i in a + 1 until b) {
-                    val ti = times[i].takeIf { it != Long.MIN_VALUE }
-                    val frac = if (dt > 0.0 && ta != null && ti != null) {
-                        ((ti - ta) / 1000.0 / dt).coerceIn(0.0, 1.0)
-                    } else {
-                        ((i - a).toDouble() / (b - a)).coerceIn(0.0, 1.0)
+                if (dt > 15.0 && abs(best.u[b] - best.u[a]) < 30.0) {
+                    for (i in a + 1 until b) u[i] = best.u[a]
+                } else {
+                    for (i in a + 1 until b) {
+                        val ti = times[i].takeIf { it != Long.MIN_VALUE }
+                        val frac = if (dt > 0.0 && ta != null && ti != null) {
+                            ((ti - ta) / 1000.0 / dt).coerceIn(0.0, 1.0)
+                        } else {
+                            ((i - a).toDouble() / (b - a)).coerceIn(0.0, 1.0)
+                        }
+                        u[i] = best.u[a] + (best.u[b] - best.u[a]) * frac
                     }
-                    u[i] = best.u[a] + (best.u[b] - best.u[a]) * frac
                 }
             }
             val tFirst = times[firstWp].takeIf { it != Long.MIN_VALUE }
@@ -995,15 +1024,46 @@ class TrackFixer(
 
         // Replace coordinates only where the source point differs from the
         // reference sample (or has no GPS).
+        val replacedValid = BooleanArray(n)
+        val validDeviation = DoubleArray(n) { Double.POSITIVE_INFINITY }
         for (i in 0 until n) {
             val vtx = sampleRoute(route, u[i], closed) ?: continue
             if (!Geo.isValidCoordinate(vtx.lat, vtx.lon)) continue
             if (valid[i] && !frozen[i]) {
                 val dist = Geo.distanceMeters(input[i].lat!!, input[i].lon!!, vtx.lat, vtx.lon)
                 if (dist <= threshold + 1e-6) continue
+                val local = projectNear(
+                    route, u[i], input[i].lat!!, input[i].lon!!, max(threshold, 30.0)
+                )
+                if (local != null && local.distance <= threshold + 1e-6) {
+                    u[i] = local.u
+                    continue
+                }
+                validDeviation[i] = local?.distance ?: dist
+                replacedValid[i] = true
             }
             outLat[i] = vtx.lat
             outLon[i] = vtx.lon
+        }
+        // Keep tiny isolated blocks that only barely exceed the tolerance:
+        // snapping three points at 10.2 m to the line makes a visible zigzag.
+        var blockStart = 0
+        while (blockStart < n) {
+            if (!replacedValid[blockStart]) { blockStart++; continue }
+            var blockEnd = blockStart
+            while (blockEnd + 1 < n && replacedValid[blockEnd + 1]) blockEnd++
+            val length = blockEnd - blockStart + 1
+            var maxDeviation = 0.0
+            for (k in blockStart..blockEnd) maxDeviation = max(maxDeviation, validDeviation[k])
+            val leftKept = blockStart == 0 || (valid[blockStart - 1] && !replacedValid[blockStart - 1])
+            val rightKept = blockEnd == n - 1 || (valid[blockEnd + 1] && !replacedValid[blockEnd + 1])
+            if (length <= 3 && leftKept && rightKept && maxDeviation <= threshold * 1.05 + 1e-6) {
+                for (k in blockStart..blockEnd) {
+                    outLat[k] = input[k].lat
+                    outLon[k] = input[k].lon
+                }
+            }
+            blockStart = blockEnd + 1
         }
 
         val inserted = buildGapPoints(input, u, fillElevation) { sampleRoute(route, it, closed) }

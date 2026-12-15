@@ -96,6 +96,25 @@ object FixEngine {
         } else {
             source.trackPoints()
         }
+        // Do not invent intermediate points across gaps left by removed pause
+        // points: the pause time must stay excluded from the output.
+        val skipGapAfter = if (pausePointsExcluded > 0) {
+            val keptOriginal = ArrayList<Int>(points.size)
+            for (index in originalPoints.indices) {
+                if (!pauseMask[index]) keptOriginal.add(index)
+            }
+            BooleanArray(points.size).also { flags ->
+                for (k in 1 until keptOriginal.size) {
+                    if (keptOriginal[k] - keptOriginal[k - 1] > 1) flags[k - 1] = true
+                }
+            }
+        } else {
+            null
+        }
+        // Validity is taken before the repair (and before pause points are
+        // removed), so the correction summary can tell restored GPS gaps from
+        // real coordinate corrections.
+        val hadCoordinates = points.map { it.hasCoordinates }
         // The workout average is taken from the original recording and is
         // shared by the repair guard and both quality reports. Recomputing it
         // on the repaired track would lower the limit as GPS gaps are restored
@@ -107,7 +126,9 @@ object FixEngine {
         )
         // The reference-priority fixer handles both recordings with GPS and
         // recordings without any GPS fix (one-pass distance layout + gaps).
-        val result = TrackFixer(reference, settings, original.type, speedLimit).fix(points)
+        val result = TrackFixer(
+            reference, settings, original.type, speedLimit, skipGapAfter
+        ).fix(points)
         GpxCodec.applyFixes(source, result)
         GpxCodec.applyInsertedPoints(source, result.inserted)
         // A cumulative <distance> describes the original geometry. Once any
@@ -134,27 +155,38 @@ object FixEngine {
             speedLimit
         )
 
-        // Summary of the corrections: the elapsed time span of the points
-        // whose coordinates or elevations changed, and the distance the
-        // output route gained over the source.
-        var firstTouched = -1
-        var lastTouched = -1
-        for (index in result.coordinateChanged.indices) {
-            if (result.coordinateChanged[index] ||
+        // Summary of the corrections: sum of the elapsed durations and the
+        // output path lengths over contiguous blocks of source points that had
+        // valid coordinates corrected. Points without GPS whose coordinates
+        // were merely restored are not counted as a corrected segment.
+        val changedFlags = BooleanArray(result.coordinateChanged.size)
+        for (index in changedFlags.indices) {
+            val changed = result.coordinateChanged[index] ||
                 (index < result.elevationFilled.size && result.elevationFilled[index])
-            ) {
-                if (firstTouched < 0) firstTouched = index
-                lastTouched = index
-            }
+            changedFlags[index] = changed && index < hadCoordinates.size && hadCoordinates[index]
         }
         var correctionDurationSeconds = 0.0
-        if (firstTouched >= 0 && lastTouched >= firstTouched) {
-            val startTime = if (firstTouched < points.size) points[firstTouched].time else null
-            val endTime = if (lastTouched < points.size) points[lastTouched].time else null
+        var correctionDistanceMeters = 0.0
+        var blockIndex = 0
+        while (blockIndex < changedFlags.size) {
+            if (!changedFlags[blockIndex]) { blockIndex++; continue }
+            var blockEnd = blockIndex
+            while (blockEnd + 1 < changedFlags.size && changedFlags[blockEnd + 1]) blockEnd++
+            val startTime = points.getOrNull(blockIndex)?.time
+            val endTime = points.getOrNull(blockEnd)?.time
             val span = SourceDistance.secondsBetween(startTime, endTime)
-            if (span != null && span > 0.0) correctionDurationSeconds = span
+            if (span != null && span > 0.0) correctionDurationSeconds += span
+            for (k in blockIndex + 1..blockEnd) {
+                val aLat = result.lat[k - 1]
+                val aLon = result.lon[k - 1]
+                val bLat = result.lat[k]
+                val bLon = result.lon[k]
+                if (Geo.isValidCoordinate(aLat, aLon) && Geo.isValidCoordinate(bLat, bLon)) {
+                    correctionDistanceMeters += Geo.distanceMeters(aLat!!, aLon!!, bLat!!, bLon!!)
+                }
+            }
+            blockIndex = blockEnd + 1
         }
-        val correctionDistanceMeters = max(0.0, result.stats.distanceAfter - result.stats.distanceBefore)
 
         return ProcessResult(
             outputBytes = output,
