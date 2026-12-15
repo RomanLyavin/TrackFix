@@ -50,11 +50,18 @@ for (const [name, result] of [['follow', follow], ['normal', normal]]) {
     `${name}: FIT output must declare the Android-compatible gpxtpx namespace`
   );
   const output = parseTrack(new TextEncoder().encode(result.outputText), 'output.gpx');
-  assert.equal(output.points.length, 1269, `${name}: point count`);
-  assert.equal(result.stats.totalPoints, 1269, `${name}: reported point count`);
+  const inserted = result.stats.insertedPoints || 0;
+  assert.equal(result.stats.totalPoints, 1269 + inserted, `${name}: reported point count`);
+  assert.equal(output.points.length, result.stats.totalPoints, `${name}: point count`);
   assert.equal(result.stats.unresolvedPoints, 0, `${name}: unresolved points`);
+  // Every source timestamp is kept in order; long recording gaps receive
+  // intermediate reference points with interpolated timestamps.
+  const outputTimes = output.points.map((point) => point.timeMs);
+  let cursor = 0;
   for (let index = 0; index < sourceTimes.length; index++) {
-    assert.equal(output.points[index].timeMs, sourceTimes[index], `${name}: time ${index}`);
+    const at = outputTimes.indexOf(sourceTimes[index], cursor);
+    assert.ok(at >= 0, `${name}: source time ${index} must be preserved in order`);
+    cursor = at + 1;
   }
 }
 

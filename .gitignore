@@ -17,3 +17,4 @@ AGENTS.md
 app/src/test/resources/
 hs_err_pid*.log
 replay_pid*.log
+spec.md

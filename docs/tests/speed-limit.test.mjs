@@ -105,12 +105,21 @@ assert.equal(onRoute.stats.fixedCoordinates, 1, 'only the missing point changes'
 assert.ok(Geo.isValidCoordinate(outputPoints(onRoute)[MISSING].lat, outputPoints(onRoute)[MISSING].lon));
 assert.equal(/<(?:[\w.-]+:)?distance\b/.test(onRoute.outputText), false, 'distance is removed');
 
-// A reference with a 500 m spike: blindly copying it would create a 180 km/h
-// sprint. The speed guard reverts that point, leaving the honest GPS gap.
+// A reference with a 500 m spike: blindly copying it would create a false
+// sprint. The speed repair spreads the fast interval over the neighbouring
+// slow intervals along the reference instead of reverting the point.
 const spiked = run(source, gpx(COUNT, { shiftAt: MISSING, shiftMeters: 500.0 }));
 assert.equal(spiked.qualityAfter.spikes.runs, 0, 'after: no false sprint remains');
-assert.equal(spiked.qualityAfter.noGps.runs, 1, 'the unrepairable gap stays a gap');
-assert.equal(outputPoints(spiked)[MISSING].lat, null, 'the reverted point has no coordinate');
+const spikedPoints = outputPoints(spiked);
+assert.equal(spikedPoints.length, COUNT, 'point count is preserved');
+assert.deepEqual(spikedPoints.map((point) => point.timeMs), sourceTimes, 'times are preserved');
+for (let index = 1; index < spikedPoints.length; index++) {
+  const previous = spikedPoints[index - 1];
+  const current = spikedPoints[index];
+  const seconds = (current.timeMs - previous.timeMs) / 1000.0;
+  const meters = Geo.distanceMeters(previous.lat, previous.lon, current.lat, current.lon);
+  assert.ok(meters / seconds <= limit + 1e-9, `spiked interval ${index - 1}-${index} exceeds the limit`);
+}
 
 console.log(
   `WEB_REFERENCE_PRIORITY limit=${(limit * 3.6).toFixed(1)}km/h ` +

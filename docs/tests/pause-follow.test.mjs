@@ -32,6 +32,7 @@ if (!fs.existsSync(sourcePath) || !fs.existsSync(referencePath)) {
 
 const source = fs.readFileSync(sourcePath);
 const reference = fs.readFileSync(referencePath);
+const sourceTimes = parseTrack(source, 'source.fit').points.map((point) => point.timeMs);
 
 const result = processTrack(
   source, 'pause_20261205_source.fit',
@@ -99,7 +100,17 @@ const withoutPauses = processTrack(
 );
 assert.equal(withoutPauses.stats.pausePointsExcluded, 0);
 assert.equal(withoutPauses.stats.pauseSecondsExcluded, 0);
-assert.equal(parseTrack(new TextEncoder().encode(withoutPauses.outputText), 'output.gpx').points.length, 707);
+const withoutPausesOutput = parseTrack(
+  new TextEncoder().encode(withoutPauses.outputText), 'output.gpx'
+);
+assert.equal(withoutPausesOutput.points.length, 707 + withoutPauses.stats.insertedPoints);
+let withoutPausesCursor = 0;
+const withoutPausesTimes = withoutPausesOutput.points.map((point) => point.timeMs);
+for (const time of sourceTimes) {
+  const at = withoutPausesTimes.indexOf(time, withoutPausesCursor);
+  assert.ok(at >= 0, 'every source timestamp is kept in the output');
+  withoutPausesCursor = at + 1;
+}
 
 console.log(
   `pause-follow: excluded=${result.stats.pausePointsExcluded} ` +

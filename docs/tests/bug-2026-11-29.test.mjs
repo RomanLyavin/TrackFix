@@ -36,10 +36,26 @@ const normal = processTrack(
 );
 const output = parseTrack(new TextEncoder().encode(follow.outputText), 'output.gpx');
 
-assert.equal(follow.stats.totalPoints, 5270);
-assert.equal(output.points.length, 5270);
+assert.equal(follow.stats.totalPoints, 5270 + follow.stats.insertedPoints);
+assert.equal(output.points.length, follow.stats.totalPoints);
+assert.ok(follow.stats.insertedPoints > 0, 'long recording gaps get intermediate reference points');
 assert.equal(follow.stats.unresolvedPoints, 0);
-assert.deepEqual(output.points.map((point) => point.timeMs), sourceTimes);
+const outputTimes = output.points.map((point) => point.timeMs);
+let timeCursor = 0;
+for (const time of sourceTimes) {
+  const at = outputTimes.indexOf(time, timeCursor);
+  assert.ok(at >= 0, 'every source timestamp is preserved in order');
+  timeCursor = at + 1;
+}
+for (let index = 1; index < output.points.length; index++) {
+  const a = output.points[index - 1];
+  const b = output.points[index];
+  const seconds = (b.timeMs - a.timeMs) / 1000;
+  const meters = Geo.distanceMeters(a.lat, a.lon, b.lat, b.lon);
+  if (seconds > 0) {
+    assert.ok(meters / seconds <= 12.5 + 1e-6, `follow speed at ${new Date(b.timeMs).toISOString()} is ${(meters / seconds * 3.6).toFixed(1)} km/h`);
+  }
+}
 
 const referenceLength = follow.referenceLengthMeters;
 assert.ok(Math.abs(referenceLength - 24812.090058276273) < 0.01, `reference ${referenceLength}`);

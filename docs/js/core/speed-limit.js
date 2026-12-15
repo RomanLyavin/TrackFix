@@ -91,10 +91,11 @@ export const SpeedLimit = {
   },
 
   maxMetersPerSecond(points, activityType, segmentIndices = null) {
-    const average = this.averageMetersPerSecond(points, segmentIndices);
+    // Activity limits for "too fast" intervals in the reference-priority
+    // algorithm: running/walking 45 km/h, cycling 100 km/h.
     const median = this.medianMetersPerSecond(points, segmentIndices);
-    const limit = Math.max(average, this.MIN_AVERAGE_METERS_PER_SECOND) *
-      this.factor(activityType, median);
-    return Math.min(limit, this.MAX_LIMIT_METERS_PER_SECOND);
+    return this.factor(activityType, median) === this.CYCLING_FACTOR
+      ? 100.0 / 3.6
+      : 45.0 / 3.6;
   }
 };

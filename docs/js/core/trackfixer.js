@@ -1,6 +1,14 @@
-// Port of app/src/main/java/com/trackfix/app/core/TrackFixer.kt,
-// SourceDistance.kt and NoGpsReconstructor.kt (TrackFix 1.7.9).
-// Browser ES module, no dependencies except the sibling geo.js module.
+// TrackFix web core: reference-priority track repair.
+// Browser ES module, no dependencies except sibling geo.js and speed-limit.js.
+//
+// Two modes:
+//   followReference = true  ("полностью из эталона")
+//   followReference = false (ordinary repair)
+//
+// Both modes treat the reference as a continuous polyline: coordinates are
+// sampled by linear interpolation between reference vertices at the recording
+// cadence.  Time, point order, sensors and existing elevation are preserved;
+// only long unrecorded intervals receive intermediate reference points.
 
 import { Geo } from './geo.js';
 import { SpeedLimit } from './speed-limit.js';
@@ -13,34 +21,6 @@ export const FIX_WARNINGS = Object.freeze({
   NOTHING_TO_FIX: 'NOTHING_TO_FIX'
 });
 
-const FROZEN_MAX_MOVE_METERS = 0.5;
-const FROZEN_MIN_SENSOR_DISTANCE_METERS = 20.0;
-const TRANSITION_DISTANCE_WEIGHT = 1.0;
-const CANDIDATE_DISTANCE_WEIGHT = 2.0;
-const PHASE_TOLERANCE_METERS = 120.0;
-const PHASE_WEIGHT = 0.1;
-const FIRST_POINT_SEARCH_RADIUS_METERS = 600.0;
-const DISTANCE_ALIGNMENT_CAP_METERS = 50.0;
-const DISTANCE_ALIGNMENT_PHASE_STEPS = 200;
-// A long, smooth run away from the reference is a real detour, not a glitch.
-// Only short shifted runs may be flattened onto the reference in normal mode.
-const MAX_REPAIRED_FAR_RUN_POINTS = 60;
-// A gap block whose filled points cover less than this fraction of the
-// distance the activity should cover during the gap is a false "rounded
-// lap": the repair collapsed the gap onto a single spot.
-const COLLAPSED_FILL_RATIO = 0.1;
-// A watch can keep accumulating sensor distance while the recording is paused.
-// The interval after such a pause has both ends at the same GPS position, so
-// its distance field must not be mapped as movement along the reference.
-const PAUSE_MIN_SECONDS = 30.0;
-const PAUSE_MAX_COORDINATE_METERS = 30.0;
-const PAUSE_MIN_SENSOR_DISTANCE_METERS = 100.0;
-// A long unrecorded interval is filled along the reference so it does not
-// become a chord that cuts the corners of the route.
-const GAP_MIN_SECONDS = 15.0;
-const GAP_MIN_REFERENCE_METERS = 30.0;
-const GAP_STEP_METERS = 10.0;
-
 const DEFAULT_SETTINGS = Object.freeze({
   maxDeviationMeters: 30.0,
   fillMissingElevation: true,
@@ -52,27 +32,15 @@ const DEFAULT_SETTINGS = Object.freeze({
 });
 
 // ---------------------------------------------------------------------------
-// Small Kotlin helpers
+// Small helpers
 // ---------------------------------------------------------------------------
 
 function finite(value) {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-function max(a, b) {
-  return Math.max(a, b);
-}
-
-function min(a, b) {
-  return Math.min(a, b);
-}
-
-function abs(value) {
-  return Math.abs(value);
-}
-
 function clamp(value, low, high) {
-  return min(high, max(low, value));
+  return Math.min(high, Math.max(low, value));
 }
 
 function secondsBetween(firstMs, secondMs) {
@@ -163,11 +131,6 @@ function makeResult(lat, lon, ele, coordinateChanged, elevationFilled, stats, wa
   };
 }
 
-function markFartherEndpoint(first, second, deviation, suspicious) {
-  if (deviation[first] >= deviation[second]) suspicious[first] = true;
-  else suspicious[second] = true;
-}
-
 function distanceOfArrays(lat, lon) {
   let total = 0.0;
   for (let index = 1; index < lat.length; index++) {
@@ -202,342 +165,970 @@ function maxConsecutiveDistance(lat, lon, valid) {
   let maximum = 0.0;
   for (let index = 1; index < lat.length; index++) {
     if (!valid[index - 1] || !valid[index]) continue;
-    maximum = max(
-      maximum,
-      Geo.distanceMeters(lat[index - 1], lon[index - 1], lat[index], lon[index])
-    );
+    maximum = Math.max(maximum, Geo.distanceMeters(
+      lat[index - 1], lon[index - 1], lat[index], lon[index]
+    ));
   }
   return maximum;
 }
 
-function applyVertex(index, vertex, lat, lon, ele, coordinateChanged, elevationFilled) {
-  const changed = lat[index] == null ||
-    lon[index] == null ||
-    abs(lat[index] - vertex.lat) > 1e-9 ||
-    abs(lon[index] - vertex.lon) > 1e-9;
-  lat[index] = vertex.lat;
-  lon[index] = vertex.lon;
-  coordinateChanged[index] = coordinateChanged[index] || changed;
-  if (ele[index] == null && vertex.ele != null) {
-    ele[index] = vertex.ele;
-    elevationFilled[index] = true;
-  }
+function isCycling(activityType, points) {
+  const type = String(activityType ?? '').toLowerCase();
+  if (type.includes('bik') || type.includes('cycl') || type.includes('ride')) return true;
+  if (type.includes('run') || type.includes('walk') || type.includes('hike')) return false;
+  return SpeedLimit.medianMetersPerSecond(points) * 3.6 >= 15.0;
 }
 
 // ---------------------------------------------------------------------------
-// SourceDistance
+// Reference geometry
 // ---------------------------------------------------------------------------
 
-const SourceDistance = {
-  MAX_INTERVAL_METERS: 5000.0,
-  MAX_PLAUSIBLE_SPEED: 35.0,
-
-  validSpeed(speed) {
-    return finite(speed) && speed >= 0.0 ? speed : null;
-  },
-
-  pausedWithSensorDistance(points, index, delta) {
-    if (delta < PAUSE_MIN_SENSOR_DISTANCE_METERS) return false;
-    let before = null;
-    for (let candidate = index - 1; candidate >= 0 && index - candidate <= 20; candidate--) {
-      const point = points[candidate];
-      if (validCoordinate(point?.lat, point?.lon)) {
-        before = point;
-        break;
-      }
-    }
-    let after = null;
-    for (let candidate = index; candidate < points.length && candidate - index <= 20; candidate++) {
-      const point = points[candidate];
-      if (validCoordinate(point?.lat, point?.lon)) {
-        after = point;
-        break;
-      }
-    }
-    if (!before || !after) return false;
-    const elapsed = secondsBetween(before.timeMs, after.timeMs);
-    if (elapsed === null || elapsed < PAUSE_MIN_SECONDS) return false;
-    return Geo.distanceMeters(before.lat, before.lon, after.lat, after.lon)
-      <= PAUSE_MAX_COORDINATE_METERS;
-  },
-
-  medianSpeed(points) {
-    const speeds = [];
-    for (const point of points) {
-      const speed = this.validSpeed(point.speed);
-      if (speed !== null) speeds.push(speed);
-    }
-    if (speeds.length === 0) return null;
-    speeds.sort((a, b) => a - b);
-    const middle = Math.floor(speeds.length / 2);
-    if (speeds.length % 2 === 1) return speeds[middle];
-    return (speeds[middle - 1] + speeds[middle]) / 2.0;
-  },
-
-  /**
-   * Distance for every interval. Index i is the distance between points i-1
-   * and i; index zero is always zero.
-   */
-  intervalMeters(points, fallbackSpeed) {
-    const result = new Array(points.length).fill(0.0);
-    if (points.length < 2) return result;
-
-    const seconds = new Array(points.length).fill(0.0);
-    const raw = new Array(points.length).fill(0.0);
-    const hasRaw = new Array(points.length).fill(false);
-
-    for (let index = 1; index < points.length; index++) {
-      const intervalSeconds = secondsBetween(points[index - 1].timeMs, points[index].timeMs);
-      if (intervalSeconds === null || intervalSeconds <= 0.0) continue;
-      seconds[index] = intervalSeconds;
-
-      const startDistance = pointDistance(points[index - 1]);
-      const endDistance = pointDistance(points[index]);
-      if (startDistance !== null && endDistance !== null) {
-        const delta = endDistance - startDistance;
-        if (this.pausedWithSensorDistance(points, index, delta)) {
-          raw[index] = 0.0;
-          hasRaw[index] = true;
-          continue;
-        }
-        if (delta >= 0.0 &&
-            delta <= this.MAX_INTERVAL_METERS &&
-            delta <= intervalSeconds * this.MAX_PLAUSIBLE_SPEED) {
-          raw[index] = delta;
-          hasRaw[index] = true;
-          continue;
-        }
-      }
-
-      const startSpeed = this.validSpeed(pointSpeed(points[index - 1]));
-      const endSpeed = this.validSpeed(pointSpeed(points[index]));
-      let speed = null;
-      if (startSpeed !== null && endSpeed !== null) speed = (startSpeed + endSpeed) / 2.0;
-      else if (startSpeed !== null) speed = startSpeed;
-      else if (endSpeed !== null) speed = endSpeed;
-      if (speed !== null && speed <= this.MAX_PLAUSIBLE_SPEED) {
-        raw[index] = speed * intervalSeconds;
-        hasRaw[index] = true;
-      }
-    }
-
-    // A missing speed must not look like a stop. Fill gaps with the rate of
-    // the nearest interval that has real data, preferring the closer one.
-    for (let index = 1; index < points.length; index++) {
-      if (hasRaw[index] || seconds[index] <= 0.0) continue;
-      let previous = -1;
-      for (let candidate = index - 1; candidate >= 1; candidate--) {
-        if (hasRaw[candidate] && seconds[candidate] > 0.0) {
-          previous = candidate;
-          break;
-        }
-      }
-      let next = -1;
-      for (let candidate = index + 1; candidate < points.length; candidate++) {
-        if (hasRaw[candidate] && seconds[candidate] > 0.0) {
-          next = candidate;
-          break;
-        }
-      }
-      let rate;
-      if (previous >= 0 && next >= 0) {
-        rate = index - previous <= next - index
-          ? raw[previous] / seconds[previous]
-          : raw[next] / seconds[next];
-      } else if (previous >= 0) {
-        rate = raw[previous] / seconds[previous];
-      } else if (next >= 0) {
-        rate = raw[next] / seconds[next];
-      } else {
-        rate = fallbackSpeed;
-      }
-      raw[index] = rate * seconds[index];
-    }
-
-    for (let index = 1; index < points.length; index++) {
-      result[index] = seconds[index] > 0.0 ? max(0.0, raw[index]) : 0.0;
-    }
-    return result;
-  },
-
-  prefixMeters(points, fallbackSpeed) {
-    const intervals = this.intervalMeters(points, fallbackSpeed);
-    const prefix = new Array(points.length).fill(0.0);
-    for (let index = 1; index < points.length; index++) {
-      prefix[index] = prefix[index - 1] + intervals[index];
-    }
-    return prefix;
+/**
+ * Closed reference tracks are recorded with a small gap between the last and
+ * the first vertex.  Treat that gap as a straight closing segment so a track
+ * crossing the start/finish line continues smoothly instead of jumping 40 m.
+ * Open reference tracks are used as-is.
+ */
+function buildRoute(path) {
+  const vertices = path.vertices.map((v) => ({ lat: v.lat, lon: v.lon, ele: v.ele ?? null }));
+  const cumulative = path.cumulative.slice();
+  if (path.closed && vertices.length > 1) {
+    const first = vertices[0];
+    const last = vertices[vertices.length - 1];
+    const gap = Geo.distanceMeters(last.lat, last.lon, first.lat, first.lon);
+    vertices.push({ lat: first.lat, lon: first.lon, ele: first.ele ?? null });
+    cumulative.push(cumulative[cumulative.length - 1] + gap);
   }
-};
+  return {
+    vertices,
+    cumulative,
+    totalLength: cumulative[cumulative.length - 1],
+    closed: Boolean(path.closed),
+    original: path
+  };
+}
+
+function sampleRoute(route, u, closed = route.closed) {
+  const L = route.totalLength;
+  const verts = route.vertices;
+  const cum = route.cumulative;
+  if (!verts || verts.length === 0) return null;
+  if (verts.length === 1 || L <= 1e-9) return verts[0];
+  let s = u;
+  if (closed) s = ((s % L) + L) % L;
+  else s = Math.min(L, Math.max(0, s));
+  let low = 0;
+  let high = verts.length - 1;
+  while (low + 1 < high) {
+    const middle = (low + high) >> 1;
+    if (cum[middle] <= s) low = middle;
+    else high = middle;
+  }
+  const start = cum[low];
+  const end = cum[low + 1];
+  const t = end - start <= 1e-9 ? 0 : clamp((s - start) / (end - start), 0, 1);
+  const a = verts[low];
+  const b = verts[low + 1];
+  let ele = null;
+  if (a.ele != null && b.ele != null) ele = a.ele + (b.ele - a.ele) * t;
+  else if (a.ele != null) ele = a.ele;
+  else if (b.ele != null) ele = b.ele;
+  return {
+    lat: a.lat + (b.lat - a.lat) * t,
+    lon: a.lon + (b.lon - a.lon) * t,
+    ele
+  };
+}
+
+/**
+ * Closest point on the reference polyline inside the progress window
+ * [u - tol, u + tol].  For closed routes the window is unwrapped periodically.
+ */
+function projectNear(route, u, lat, lon, tol) {
+  const L = route.totalLength;
+  const cum = route.cumulative;
+  const verts = route.vertices;
+  const closed = route.closed;
+  const lastSeg = verts.length - 2;
+  if (lastSeg < 0) return null;
+  let best = null;
+  const evalSegment = (idx, shift, lo, hi) => {
+    const a = verts[idx];
+    const b = verts[idx + 1];
+    const segStart = cum[idx] + shift;
+    const segLen = cum[idx + 1] - cum[idx];
+    if (segLen <= 1e-9) return;
+    const from = Math.max(segStart, lo);
+    const to = Math.min(segStart + segLen, hi);
+    if (to < from) return;
+    const p = Geo.projectOnSegment(lat, lon, a.lat, a.lon, b.lat, b.lon);
+    const tMin = (from - segStart) / segLen;
+    const tMax = (to - segStart) / segLen;
+    const t = clamp(p.t, tMin, tMax);
+    const projLat = a.lat + (b.lat - a.lat) * t;
+    const projLon = a.lon + (b.lon - a.lon) * t;
+    const dist = t === p.t ? p.distance : Geo.distanceMeters(lat, lon, projLat, projLon);
+    const sGlobal = segStart + t * segLen;
+    if (!best || dist < best.distance) {
+      best = { u: sGlobal, distance: dist, lat: projLat, lon: projLon };
+    }
+  };
+  if (!closed) {
+    const a = Math.max(0, u - tol);
+    const b = Math.min(L, u + tol);
+    if (b < a) return null;
+    let lo = 0;
+    let hi = lastSeg;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid + 1] < a) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let idx = lo; idx <= lastSeg && cum[idx] <= b; idx++) evalSegment(idx, 0, a, b);
+  } else {
+    const a = u - tol;
+    const b = u + tol;
+    const kStart = Math.floor(a / L);
+    const kEnd = Math.floor(b / L);
+    for (let k = kStart; k <= kEnd; k++) {
+      const shift = k * L;
+      const la = Math.max(a - shift, 0);
+      const lb = Math.min(b - shift, L);
+      if (lb < la) continue;
+      let lo = 0;
+      let hi = lastSeg;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid + 1] < la) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let idx = lo; idx <= lastSeg && cum[idx] <= lb; idx++) evalSegment(idx, shift, a, b);
+    }
+  }
+  return best;
+}
+
+function sampleReferenceOnePass(reference, s) {
+  let offset = 0.0;
+  const last = reference.paths.length - 1;
+  for (let index = 0; index < reference.paths.length; index++) {
+    const path = reference.paths[index];
+    if (s <= offset + path.totalLength || index === last) {
+      const local = clamp(s - offset, 0, path.totalLength);
+      return path.pointAt(local, false);
+    }
+    offset += path.totalLength;
+  }
+  return null;
+}
 
 // ---------------------------------------------------------------------------
-// NoGpsReconstructor
+// Distance prefixes
 // ---------------------------------------------------------------------------
 
-const NoGpsReconstructor = {
-  PAUSE_SPEED_METERS_PER_SECOND: 0.05,
-  GAP_FILL_MIN_SECONDS: 15.0,
-  GAP_FILL_MIN_METERS: 30.0,
-  GAP_FILL_STEP_METERS: 10.0,
-
-  reconstruct(input, reference, fillMissingElevation, fixer) {
-    const n = input.length;
-    if (n < 2) throw new Error('track is too short');
-    const totalLength = reference.totalLength;
-    if (!Number.isFinite(totalLength) || totalLength <= 1.0) {
-      throw new Error('reference is too short');
-    }
-
-    const movingSeconds = this.movingSeconds(input);
-    if (movingSeconds <= 0.0) throw new Error('track has no moving intervals');
-    const averageSpeed = totalLength / movingSeconds;
-
-    const detectedSpeed = SourceDistance.medianSpeed(input);
-    const fallbackSpeed = detectedSpeed !== null && detectedSpeed > 0.0 ? detectedSpeed : 1.0;
-    const intervalMeters = SourceDistance.intervalMeters(input, fallbackSpeed);
-    const movingWeights = new Array(n).fill(0.0);
-    let totalWeight = 0.0;
-    for (let index = 1; index < n; index++) {
-      const seconds = secondsBetween(input[index - 1].timeMs, input[index].timeMs);
-      if (seconds === null || seconds <= 0.0) continue;
-      if (this.isPause(input[index - 1]) && this.isPause(input[index])) continue;
-      const weight = intervalMeters[index] > 0.0
-        ? intervalMeters[index]
-        : seconds * fallbackSpeed;
-      movingWeights[index] = weight;
-      totalWeight += weight;
-    }
-    if (totalWeight <= 0.0) {
-      for (let index = 1; index < n; index++) {
-        const seconds = secondsBetween(input[index - 1].timeMs, input[index].timeMs);
-        if (seconds === null || seconds <= 0.0) continue;
-        if (this.isPause(input[index - 1]) && this.isPause(input[index])) continue;
-        movingWeights[index] = seconds;
-        totalWeight += seconds;
+/**
+ * Source cumulative distance from the recording itself.  Uses the recorded
+ * cumulative <distance> field when present (exactly as recorded: percentage
+ * correction is computed later), filling rare missing values linearly.
+ */
+function rawDistancePrefix(points) {
+  const n = points.length;
+  const D = new Array(n).fill(null);
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const d = pointDistance(points[i]);
+    if (d != null) { D[i] = d; count++; }
+  }
+  if (count < 2) return derivedDistancePrefix(points, 30.0);
+  let prev = -1;
+  for (let i = 0; i < n; i++) {
+    if (D[i] != null) {
+      if (prev >= 0 && i - prev > 1) {
+        for (let k = prev + 1; k < i; k++) {
+          D[k] = D[prev] + (D[i] - D[prev]) * ((k - prev) / (i - prev));
+        }
       }
+      prev = i;
     }
-    if (totalWeight <= 0.0) throw new Error('track has no moving intervals');
-
-    const prefix = new Array(n).fill(0.0);
-    for (let index = 1; index < n; index++) prefix[index] = prefix[index - 1] + movingWeights[index];
-    const mapping = fixer.buildGlobalMapping(
-      fixer.boundedPrefixMeters(prefix, totalLength), n
-    );
-
-    const lat = new Array(n).fill(null);
-    const lon = new Array(n).fill(null);
-    const ele = input.map((point) => point.ele);
-    const coordinateChanged = new Array(n).fill(true);
-    const elevationFilled = new Array(n).fill(false);
-    const warnings = new Set([FIX_WARNINGS.NO_GPS_RECONSTRUCTED]);
-    if (reference.paths && reference.paths.length > 1) warnings.add(FIX_WARNINGS.REFERENCE_SEGMENTS);
-
-    for (const sample of fixer.referenceSamples(mapping, 0, n - 1, fillMissingElevation)) {
-      lat[sample.index] = sample.lat;
-      lon[sample.index] = sample.lon;
-      if (fillMissingElevation && ele[sample.index] === null && sample.ele !== null) {
-        ele[sample.index] = sample.ele;
-        elevationFilled[sample.index] = true;
-      }
+  }
+  if (prev >= 0 && prev < n - 1) {
+    const lastRate = prev > 0 && points[prev].timeMs > points[prev - 1].timeMs
+      ? (D[prev] - D[prev - 1]) / ((points[prev].timeMs - points[prev - 1].timeMs) / 1000)
+      : 0;
+    for (let k = prev + 1; k < n; k++) {
+      const dt = (points[k].timeMs - points[prev].timeMs) / 1000;
+      D[k] = D[prev] + Math.max(0, lastRate * dt);
     }
-    const inserted = fixer.insertGapPoints(input, mapping, fillMissingElevation);
+  }
+  const first = D[0];
+  return D.map((value) => Math.max(0, value - first));
+}
 
-    return makeResult(
-      lat, lon, ele, coordinateChanged, elevationFilled,
-      makeStats({
-        totalPoints: n + inserted.length,
-        fixedCoordinates: n,
-        missingCoordinates: n,
-        filledElevations: elevationFilled.filter(Boolean).length,
-        problemBlocks: 1,
-        unresolvedPoints: 0,
-        maxDeviationBefore: 0.0,
-        maxDeviationCapped: false,
-        maxJumpBefore: 0.0,
-        distanceBefore: distanceOfArrays(input.map((p) => p.lat), input.map((p) => p.lon)),
-        distanceAfter: distanceWithInserted(lat, lon, inserted),
-        speedLimit: averageSpeed,
-        reconstructedCoordinates: n,
-        insertedPoints: inserted.length
-      }),
-      warnings,
-      inserted
-    );
-  },
+/**
+ * Plausible cumulative distance for repair mode.  Rejects sensor distance
+ * jumps faster than the activity limit; falls back to speed, then geometry.
+ */
+function derivedDistancePrefix(points, limit) {
+  const n = points.length;
+  const raw = new Array(n).fill(0);
+  const has = new Array(n).fill(false);
+  const dts = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const dt = secondsBetween(a.timeMs, b.timeMs);
+    dts[i] = dt ?? 0;
+    if (!(dt > 0)) continue;
+    let val = null;
+    const da = pointDistance(a);
+    const db = pointDistance(b);
+    if (da != null && db != null) {
+      const dd = db - da;
+      if (dd >= 0 && dd <= dt * limit) val = dd;
+    }
+    if (val == null) {
+      let sp = null;
+      if (a.speed != null && b.speed != null && a.speed >= 0 && b.speed >= 0) {
+        sp = (a.speed + b.speed) / 2;
+      } else if (a.speed != null && a.speed >= 0) sp = a.speed;
+      else if (b.speed != null && b.speed >= 0) sp = b.speed;
+      if (sp != null && sp <= limit) val = sp * dt;
+    }
+    if (val == null && validCoordinate(a.lat, a.lon) && validCoordinate(b.lat, b.lon)) {
+      const g = Geo.distanceMeters(a.lat, a.lon, b.lat, b.lon);
+      if (g <= dt * limit) val = g;
+    }
+    if (val != null) { raw[i] = val; has[i] = true; }
+  }
+  for (let i = 1; i < n; i++) {
+    if (has[i]) continue;
+    const dt = dts[i];
+    if (!(dt > 0)) continue;
+    let p = -1;
+    let q = -1;
+    for (let k = i - 1; k >= 1; k--) if (has[k] && dts[k] > 0) { p = k; break; }
+    for (let k = i + 1; k < n; k++) if (has[k] && dts[k] > 0) { q = k; break; }
+    let rate = 2.5;
+    if (p >= 0 && q >= 0) rate = (i - p <= q - i) ? raw[p] / dts[p] : raw[q] / dts[q];
+    else if (p >= 0) rate = raw[p] / dts[p];
+    else if (q >= 0) rate = raw[q] / dts[q];
+    if (!(rate > 0)) rate = 2.5;
+    raw[i] = rate * dt;
+    has[i] = true;
+  }
+  const D = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) D[i] = D[i - 1] + raw[i];
+  return D;
+}
 
-  addGapPoints(path, previous, next, afterIndex, seconds, startS, endS, fillElevation) {
-    // Kept for parity with the Kotlin source; the points are not emitted by
-    // the web core because output must preserve the source point count.
-    if (seconds < this.GAP_FILL_MIN_SECONDS) return [];
-    const delta = endS - startS;
-    if (delta < this.GAP_FILL_MIN_METERS) return [];
-    if (!finite(previous.timeMs) || !finite(next.timeMs)) return [];
-    const totalMillis = next.timeMs - previous.timeMs;
-    if (totalMillis <= 1) return [];
+// ---------------------------------------------------------------------------
+// Gap points
+// ---------------------------------------------------------------------------
 
-    const count = Math.floor(delta / this.GAP_FILL_STEP_METERS);
-    const inserted = [];
-    for (let stepIndex = 1; stepIndex <= count; stepIndex++) {
-      const offset = stepIndex * this.GAP_FILL_STEP_METERS;
-      if (offset >= delta - 0.05) break;
-      const fraction = offset / delta;
-      const vertex = path.pointAt(startS + offset, false);
-      const millis = clamp(Math.round(totalMillis * fraction), 1, totalMillis - 1);
+/**
+ * Long intervals without recorded points are filled along the reference so
+ * the output does not jump in a straight chord across the route.  One point
+ * per recorded second at most, timestamps interpolated linearly, no invented
+ * sensor data.
+ */
+function buildGapPoints(points, progress, sampleAt, fillElevation) {
+  const inserted = [];
+  for (let i = 1; i < points.length; i++) {
+    if (points[i].segmentIndex !== points[i - 1].segmentIndex) continue;
+    const dt = secondsBetween(points[i - 1].timeMs, points[i].timeMs);
+    if (dt === null || dt < 15.0) continue;
+    const du = progress[i] - progress[i - 1];
+    if (Math.abs(du) < 30.0) continue;
+    const count = Math.min(2000, Math.max(1, Math.floor(dt)));
+    const totalMs = points[i].timeMs - points[i - 1].timeMs;
+    if (!(totalMs > 0)) continue;
+    for (let step = 1; step <= count; step++) {
+      const frac = step / (count + 1);
+      const uu = progress[i - 1] + du * frac;
+      const vertex = sampleAt(uu);
+      if (!vertex || !validCoordinate(vertex.lat, vertex.lon)) continue;
       inserted.push({
-        afterIndex,
+        afterIndex: i - 1,
         lat: vertex.lat,
         lon: vertex.lon,
-        ele: fillElevation ? vertex.ele : null,
-        timeMs: previous.timeMs + millis
+        ele: fillElevation ? (vertex.ele ?? null) : null,
+        timeMs: Math.round(points[i - 1].timeMs + totalMs * frac),
+        segmentIndex: points[i].segmentIndex,
+        _u: uu
       });
     }
-    return inserted;
-  },
-
-  apply(path, index, s, ele, lat, lon, elevationFilled, fillMissingElevation) {
-    const vertex = path.pointAt(s, false);
-    lat[index] = vertex.lat;
-    lon[index] = vertex.lon;
-    if (fillMissingElevation && ele[index] == null && vertex.ele != null) {
-      ele[index] = vertex.ele;
-      elevationFilled[index] = true;
-    }
-  },
-
-  movingSeconds(input) {
-    let total = 0.0;
-    for (let index = 1; index < input.length; index++) {
-      const seconds = secondsBetween(input[index - 1].timeMs, input[index].timeMs);
-      if (seconds === null || seconds <= 0.0) continue;
-      if (!this.isPause(input[index - 1]) || !this.isPause(input[index])) total += seconds;
-    }
-    return total;
-  },
-
-  isPause(point) {
-    const speed = point.speed;
-    if (speed !== null && Number.isFinite(speed)) {
-      return speed <= this.PAUSE_SPEED_METERS_PER_SECOND;
-    }
-    return point.cadence !== null && point.cadence <= 0;
   }
-};
+  return inserted;
+}
+
+// ---------------------------------------------------------------------------
+// Speed limits for the two user-visible rules
+// ---------------------------------------------------------------------------
+
+function maxAllowedSpeedMetersPerSecond(cycling) {
+  return cycling ? 100.0 / 3.6 : 45.0 / 3.6;
+}
+
+// ---------------------------------------------------------------------------
+// Mode A: follow the reference ("полностью из эталона")
+// ---------------------------------------------------------------------------
+
+function followByReference(input, reference, settings, cycling, speedLimitStats) {
+  const n = input.length;
+  const lat = input.map((p) => p.lat);
+  const lon = input.map((p) => p.lon);
+  const ele = input.map((p) => p.ele);
+  const coordinateChanged = new Array(n).fill(false);
+  const elevationFilled = new Array(n).fill(false);
+  const warnings = new Set();
+  const fillElevation = Boolean(settings.fillMissingElevation);
+  // One pass over the reference: closed loops include the straight closing
+  // segment between the last and the first reference vertex, so the finish
+  // lands on the start line without a jump.
+  const onePassPaths = reference.paths.map((path) => buildRoute(path));
+  const totalLength = onePassPaths.reduce((sum, path) => sum + path.totalLength, 0.0);
+  const sampleAt = (value) => {
+    let offset = 0.0;
+    const last = onePassPaths.length - 1;
+    for (let index = 0; index < onePassPaths.length; index++) {
+      const path = onePassPaths[index];
+      if (value <= offset + path.totalLength || index === last) {
+        return sampleRoute(path, clamp(value - offset, 0, path.totalLength), false);
+      }
+      offset += path.totalLength;
+    }
+    return null;
+  };
+  const valid = input.map((p) => validCoordinate(p.lat, p.lon));
+  const hasAnyCoordinate = valid.some(Boolean);
+  const distanceBefore = distanceOfArrays(lat, lon);
+  const maxJumpBefore = maxConsecutiveDistance(lat, lon, valid);
+
+  const D = rawDistancePrefix(input);
+  const totalD = D[n - 1] - D[0];
+  const times = input.map((p) => p.timeMs);
+  const s = new Array(n).fill(0);
+  const allowedSpeed = maxAllowedSpeedMetersPerSecond(cycling);
+
+  let fallback = false;
+  if (totalD > 1.0 && totalLength > 0) {
+    for (let i = 0; i < n; i++) {
+      s[i] = totalLength * clamp((D[i] - D[0]) / totalD, 0, 1);
+    }
+  } else {
+    fallback = true;
+  }
+
+  const checkTooFast = () => {
+    for (let i = 1; i < n; i++) {
+      const dt = secondsBetween(times[i - 1], times[i]);
+      if (dt === null || dt <= 0) continue;
+      const a = sampleAt(s[i - 1]);
+      const b = sampleAt(s[i]);
+      if (!a || !b) continue;
+      const meters = Geo.distanceMeters(a.lat, a.lon, b.lat, b.lon);
+      if (meters / dt > allowedSpeed + 1e-9) return true;
+    }
+    return false;
+  };
+
+  if (!fallback && checkTooFast()) fallback = true;
+  if (fallback) {
+    // Average speed along the reference over the recording time.  Long
+    // stationary intervals (pauses/recording stops) do not move the point.
+    const weights = new Array(n).fill(0);
+    let totalMoving = 0.0;
+    for (let i = 1; i < n; i++) {
+      const dt = secondsBetween(times[i - 1], times[i]);
+      if (dt === null || dt <= 0) continue;
+      const dd = D[i] - D[i - 1];
+      const stationary = dt >= 15.0 && Math.abs(dd) <= 1.0;
+      const weight = stationary ? 0.0 : dt;
+      weights[i] = weight;
+      totalMoving += weight;
+    }
+    if (totalMoving > 0.0) {
+      let acc = 0.0;
+      s[0] = 0.0;
+      for (let i = 1; i < n; i++) {
+        acc += weights[i];
+        s[i] = totalLength * (acc / totalMoving);
+      }
+    } else {
+      const t0 = times[0];
+      const tEnd = times[n - 1];
+      for (let i = 0; i < n; i++) {
+        s[i] = (finite(t0) && finite(tEnd) && tEnd > t0)
+          ? totalLength * clamp((times[i] - t0) / (tEnd - t0), 0, 1) : 0.0;
+      }
+    }
+  }
+
+  let changedCount = 0;
+  let missingPlaced = 0;
+  for (let i = 0; i < n; i++) {
+    const vertex = sampleAt(s[i]);
+    if (!vertex || !validCoordinate(vertex.lat, vertex.lon)) continue;
+    const changed = !valid[i] ||
+      Math.abs((lat[i] ?? 0) - vertex.lat) > 1e-9 ||
+      Math.abs((lon[i] ?? 0) - vertex.lon) > 1e-9;
+    if (!valid[i]) missingPlaced++;
+    lat[i] = vertex.lat;
+    lon[i] = vertex.lon;
+    coordinateChanged[i] = changed;
+    if (changed) changedCount++;
+    if (fillElevation && ele[i] == null && vertex.ele != null) {
+      ele[i] = vertex.ele;
+      elevationFilled[i] = true;
+    }
+  }
+
+  const inserted = buildGapPoints(
+    input, s, sampleAt, fillElevation
+  );
+  for (const entry of inserted) delete entry._u;
+
+  let maxDeviationBefore = 0.0;
+  let maxDeviationCapped = false;
+  const searchRadius = Math.max(300.0, clamp(settings.maxDeviationMeters, 1, 500) * 4.0);
+  for (let i = 0; i < n; i++) {
+    if (!valid[i]) continue;
+    const projection = reference.nearest(input[i].lat, input[i].lon, searchRadius);
+    if (!projection) { maxDeviationCapped = true; continue; }
+    maxDeviationBefore = Math.max(maxDeviationBefore, projection.distance);
+  }
+
+  if (!hasAnyCoordinate) warnings.add(FIX_WARNINGS.NO_GPS_RECONSTRUCTED);
+  if (changedCount > Math.floor(n / 2) && n > 0) warnings.add(FIX_WARNINGS.LARGE_CHANGES);
+  if (reference.paths.length > 1) warnings.add(FIX_WARNINGS.REFERENCE_SEGMENTS);
+
+  return makeResult(
+    lat, lon, ele, coordinateChanged, elevationFilled,
+    makeStats({
+      totalPoints: n + inserted.length,
+      fixedCoordinates: changedCount,
+      missingCoordinates: missingPlaced,
+      filledElevations: elevationFilled.filter(Boolean).length,
+      problemBlocks: 0,
+      unresolvedPoints: 0,
+      maxDeviationBefore,
+      maxDeviationCapped,
+      maxJumpBefore,
+      distanceBefore,
+      distanceAfter: distanceWithInserted(lat, lon, inserted),
+      speedLimit: speedLimitStats,
+      reconstructedCoordinates: changedCount,
+      insertedPoints: inserted.length
+    }),
+    warnings,
+    inserted
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Mode B: ordinary repair with reference priority
+// ---------------------------------------------------------------------------
+
+function repairSinglePath(input, reference, path, settings, cycling, speedLimitStats) {
+  const n = input.length;
+  const lat = input.map((p) => p.lat);
+  const lon = input.map((p) => p.lon);
+  const ele = input.map((p) => p.ele);
+  const coordinateChanged = new Array(n).fill(false);
+  const elevationFilled = new Array(n).fill(false);
+  const warnings = new Set();
+  const fillElevation = Boolean(settings.fillMissingElevation);
+  const threshold = clamp(settings.maxDeviationMeters, 1.0, 500.0);
+  const route = buildRoute(path);
+  const L = route.totalLength;
+  const closed = route.closed;
+  const valid = input.map((p) => validCoordinate(p.lat, p.lon));
+  const hasAnyCoordinate = valid.some(Boolean);
+  const distanceBefore = distanceOfArrays(lat, lon);
+  const maxJumpBefore = maxConsecutiveDistance(lat, lon, valid);
+
+  const maxSpeed = maxAllowedSpeedMetersPerSecond(cycling);
+  const D = derivedDistancePrefix(input, maxSpeed);
+  const totalD = D[n - 1] - D[0];
+  const baseScale = totalD > 1.0 ? L / totalD : 1.0;
+  const timeSpan = Math.max(1.0, (input[n - 1].timeMs - input[0].timeMs) / 1000.0);
+  const avgSpeed = totalD / timeSpan;
+  const plausibleSpeed = Math.min(maxSpeed, Math.max(6.0, avgSpeed * (cycling ? 5.0 : 3.0)));
+  const progressLimit = Math.min(maxSpeed, cycling
+    ? Math.max(6.0, avgSpeed * 4.0)
+    : Math.max(3.5, avgSpeed * 1.8 + 1.0));
+  const snapRadius = Math.min(250.0, Math.max(80.0, threshold * 3.0));
+
+  const candidatesAt = (index) => {
+    if (!valid[index]) return [];
+    return reference.nearestCandidates(
+      input[index].lat, input[index].lon, Math.max(300.0, threshold * 4.0), 64
+    );
+  };
+
+  const runHypothesis = (seedIndex, seedS, dir) => {
+    const u = new Array(n).fill(null);
+    const waypoint = new Array(n).fill(false);
+    const waypointDist = new Array(n).fill(Infinity);
+    let lastIdx = seedIndex;
+    let lastU = seedS;
+    let k = baseScale;
+    const kSamples = [baseScale, baseScale, baseScale];
+    let scaleIdx = seedIndex;
+    let scaleU = seedS;
+    let waypoints = 1;
+    let lastMoveTime = 0.0;
+    let lastMoveDist = 0.0;
+    u[seedIndex] = seedS;
+    waypoint[seedIndex] = true;
+    const seedProj = reference.nearest(input[seedIndex].lat, input[seedIndex].lon, 300.0);
+    waypointDist[seedIndex] = seedProj ? seedProj.distance : Infinity;
+    for (let i = seedIndex + 1; i < n; i++) {
+      if (!valid[i]) continue;
+      const deltaD = Math.max(0.0, D[i] - D[lastIdx]);
+      const expectedMove = deltaD * k;
+      const predicted = lastU + dir * expectedMove;
+      const tol = expectedMove <= 40
+        ? Math.max(25.0, 0.15 * expectedMove + 10.0)
+        : expectedMove <= 400
+          ? Math.max(30.0, 0.25 * expectedMove)
+          : Math.max(60.0, 0.45 * expectedMove);
+      const proj = projectNear(route, predicted, input[i].lat, input[i].lon, tol);
+      const dtLast = secondsBetween(input[lastIdx].timeMs, input[i].timeMs);
+      const speedNeeded = dtLast !== null && dtLast > 0.1 && proj
+        ? (dir * (proj.u - lastU)) / dtLast : 0.0;
+      const movesForward = proj && (dir > 0 ? proj.u >= lastU - 1.0 : proj.u <= lastU + 1.0);
+      if (proj && proj.distance <= snapRadius && movesForward &&
+          speedNeeded >= -0.05 &&
+          !(dtLast !== null && dtLast > 0.1 && speedNeeded > progressLimit * 1.05)) {
+        const baseD = D[i] - D[scaleIdx];
+        const dtScale = secondsBetween(input[scaleIdx].timeMs, input[i].timeMs);
+        if (baseD >= 10.0 && dtScale !== null && dtScale > 0.3) {
+          const kNew = (dir * (proj.u - scaleU)) / baseD;
+          const impliedSpeed = (dir * (proj.u - scaleU)) / dtScale;
+          if (kNew >= 0.3 && kNew <= 3.0 && impliedSpeed <= progressLimit * 1.05) {
+            kSamples.push(kNew);
+            if (kSamples.length > 7) kSamples.shift();
+            const sorted = kSamples.slice().sort((a, b) => a - b);
+            k = sorted[Math.floor(sorted.length / 2)];
+            scaleIdx = i;
+            scaleU = proj.u;
+          }
+        }
+        const moved = dir * (proj.u - lastU);
+        if (dtLast !== null && dtLast > 0) {
+          lastMoveTime += dtLast;
+          lastMoveDist += moved;
+        }
+        u[i] = proj.u;
+        waypoint[i] = true;
+        waypointDist[i] = proj.distance;
+        lastIdx = i;
+        lastU = proj.u;
+        waypoints++;
+      }
+    }
+    const v = lastMoveTime > 0 ? lastMoveDist / lastMoveTime : 3.0;
+    return {
+      kind: 'seed', u, waypoint, waypointDist, waypoints, v, k,
+      seedIndex, seedS, dir
+    };
+  };
+
+  const firstValid = valid.findIndex(Boolean);
+  const hypotheses = [];
+  // Nominal one-pass mapping by source distance.
+  {
+    const u = new Array(n).fill(0.0);
+    for (let i = 0; i < n; i++) u[i] = (D[i] - D[0]) * baseScale;
+    let goodCount = 0;
+    for (let i = 0; i < n; i++) {
+      if (!valid[i]) continue;
+      const vtx = sampleRoute(route, u[i], closed);
+      if (!vtx) continue;
+      if (Geo.distanceMeters(input[i].lat, input[i].lon, vtx.lat, vtx.lon) <= threshold) goodCount++;
+    }
+    hypotheses.push({
+      kind: 'nominal', u, waypoint: new Array(n).fill(false),
+      waypointDist: new Array(n).fill(Infinity), waypoints: goodCount,
+      v: 3.0, seedIndex: -1, seedS: 0, dir: 1, score: goodCount, span: totalD * baseScale
+    });
+  }
+  if (firstValid >= 0) {
+    const cands = candidatesAt(firstValid).filter((c) => c.distance <= snapRadius);
+    for (const c of cands.slice(0, 10)) {
+      for (const dir of [1, -1]) {
+        hypotheses.push(runHypothesis(firstValid, c.s, dir));
+      }
+    }
+  }
+
+  const expectedSpan = closed
+    ? Math.max(1, Math.round(totalD / L)) * L
+    : (totalD >= L * 0.8 ? L : totalD * baseScale);
+  for (const h of hypotheses) {
+    if (h.kind !== 'seed') { h.score = h.waypoints; continue; }
+    const wpIdx = [];
+    for (let i = 0; i < n; i++) if (h.waypoint[i]) wpIdx.push(i);
+    const first = wpIdx[0];
+    const last = wpIdx[wpIdx.length - 1];
+    const dtLead = (input[first].timeMs - input[0].timeMs) / 1000.0;
+    const dir = h.dir;
+    let approxStart;
+    let approxEnd;
+    if (!closed && totalD >= L * 0.8) {
+      approxStart = dir > 0 ? 0.0 : L;
+      approxEnd = dir > 0 ? L : 0.0;
+    } else if (closed) {
+      approxStart = h.u[first] - dir * Math.max(0.0, dtLead) * Math.min(h.v, 6.0);
+      const passes = Math.max(1, Math.round(totalD / L));
+      approxEnd = approxStart + dir * passes * L;
+    } else {
+      approxStart = h.u[first] - dir * Math.max(0.0, dtLead) * Math.min(h.v, 6.0);
+      approxEnd = h.u[last] + dir * Math.max(0.0, (input[n - 1].timeMs - input[last].timeMs) / 1000.0) * h.v;
+    }
+    h.span = Math.abs(approxEnd - approxStart);
+    const spanErr = Math.abs(h.span - expectedSpan) / Math.max(1.0, expectedSpan);
+    let boundaryPenalty = 0.0;
+    if (!closed && totalD >= L * 0.8) {
+      const estStart = h.u[first] - dir * Math.max(0.0, dtLead) * Math.min(h.v, 8.0);
+      const expectedStart = dir > 0 ? 0.0 : L;
+      boundaryPenalty = (Math.abs(Math.max(0.0, estStart) - expectedStart) / L) * 600.0;
+    }
+    h.spanErr = spanErr;
+    h.score = h.waypoints - spanErr * 100.0 - boundaryPenalty;
+  }
+
+  hypotheses.sort((a, b) => b.score - a.score);
+  let best = hypotheses[0];
+  let forceNominal = false;
+  if (!closed && totalD > L * 1.2) forceNominal = true;
+  const validCount = valid.filter(Boolean).length;
+  if (!forceNominal && best.kind === 'seed' && validCount > 0 &&
+      best.waypoints < validCount * 0.6) {
+    forceNominal = true;
+  }
+  if (forceNominal) {
+    best = hypotheses.find((h) => h.kind === 'nominal') || best;
+  }
+
+  // Build final progress for every original point.
+  const u = new Array(n).fill(null);
+  const waypoint = best.waypoint || new Array(n).fill(false);
+  if (best.kind === 'nominal') {
+    for (let i = 0; i < n; i++) u[i] = (D[i] - D[0]) * baseScale;
+  } else {
+    for (let i = 0; i < n; i++) if (best.u[i] != null) u[i] = best.u[i];
+    const wpIdx = [];
+    for (let i = 0; i < n; i++) if (waypoint[i]) wpIdx.push(i);
+    const firstWp = wpIdx[0];
+    const lastWp = wpIdx[wpIdx.length - 1];
+    const dir = best.dir ?? 1;
+    for (let w = 0; w + 1 < wpIdx.length; w++) {
+      const a = wpIdx[w];
+      const b = wpIdx[w + 1];
+      const dt = (input[b].timeMs - input[a].timeMs) / 1000.0;
+      for (let i = a + 1; i < b; i++) {
+        let frac;
+        if (dt > 0) frac = (input[i].timeMs - input[a].timeMs) / 1000.0 / dt;
+        else frac = (i - a) / (b - a);
+        frac = clamp(frac, 0, 1);
+        u[i] = best.u[a] + (best.u[b] - best.u[a]) * frac;
+      }
+    }
+    const t0 = input[0].timeMs;
+    const tFirst = input[firstWp].timeMs;
+    const uFirst = best.u[firstWp];
+    const dtLeadTotal = (tFirst - t0) / 1000.0;
+    const vLead = best.v;
+    if (!closed && totalD >= L * 0.8) {
+      const startBoundary = dir > 0 ? 0.0 : L;
+      for (let i = 0; i < firstWp; i++) {
+        const frac = dtLeadTotal > 0 ? (input[i].timeMs - t0) / 1000.0 / dtLeadTotal : 0.0;
+        u[i] = startBoundary + (uFirst - startBoundary) * clamp(frac, 0, 1);
+      }
+    } else {
+      for (let i = 0; i < firstWp; i++) {
+        const dtBack = (input[i].timeMs - tFirst) / 1000.0;
+        u[i] = uFirst + dir * dtBack * vLead;
+      }
+    }
+    const dtTailAll = (input[n - 1].timeMs - input[lastWp].timeMs) / 1000.0;
+    let targetEnd;
+    if (closed) {
+      const passes = Math.max(1, Math.round(totalD / L));
+      const targetLoop = u[0] + dir * passes * L;
+      const need = dir * (targetLoop - best.u[lastWp]);
+      if (dtTailAll > 0.2 && need > 0 && need / dtTailAll <= plausibleSpeed * 1.05) {
+        targetEnd = targetLoop;
+      } else {
+        targetEnd = best.u[lastWp] + dir * Math.max(0.0, dtTailAll) * best.v;
+      }
+    } else if (totalD >= L * 0.8) {
+      const routeEnd = dir > 0 ? L : 0.0;
+      const need = dir * (routeEnd - best.u[lastWp]);
+      const expectedRemaining = Math.max(0.0, dtTailAll) * best.v;
+      if (need <= 0) targetEnd = best.u[lastWp] + dir * expectedRemaining;
+      else if (expectedRemaining > need * 1.5) targetEnd = routeEnd;
+      else targetEnd = best.u[lastWp] + dir * expectedRemaining;
+      targetEnd = dir > 0 ? Math.min(L, targetEnd) : Math.max(0.0, targetEnd);
+    } else {
+      targetEnd = best.u[lastWp] + dir * Math.max(0.0, dtTailAll) * best.v;
+    }
+    const tLast = input[lastWp].timeMs;
+    const dtTail = (input[n - 1].timeMs - tLast) / 1000.0;
+    if (dtTail > 0) {
+      for (let i = lastWp + 1; i < n; i++) {
+        const frac = (input[i].timeMs - tLast) / 1000.0 / dtTail;
+        u[i] = best.u[lastWp] + (targetEnd - best.u[lastWp]) * clamp(frac, 0, 1);
+      }
+    } else {
+      for (let i = lastWp + 1; i < n; i++) u[i] = best.u[lastWp];
+    }
+  }
+
+  // Replace coordinates only where the source point differs from the
+  // reference sample (or has no GPS).  Everything else stays untouched.
+  const outLat = input.map((p) => p.lat);
+  const outLon = input.map((p) => p.lon);
+  const changedSeed = new Array(n).fill(false);
+  let fixedCoordinates = 0;
+  let missingCoordinates = 0;
+  for (let i = 0; i < n; i++) {
+    const vtx = sampleRoute(route, u[i], closed);
+    if (!vtx || !validCoordinate(vtx.lat, vtx.lon)) continue;
+    if (valid[i]) {
+      const dist = Geo.distanceMeters(input[i].lat, input[i].lon, vtx.lat, vtx.lon);
+      if (dist <= threshold + 1e-6) continue;
+    } else {
+      missingCoordinates++;
+    }
+    outLat[i] = vtx.lat;
+    outLon[i] = vtx.lon;
+    changedSeed[i] = true;
+    fixedCoordinates++;
+    if (fillElevation && ele[i] == null && vtx.ele != null) {
+      ele[i] = vtx.ele;
+      elevationFilled[i] = true;
+    }
+  }
+
+  const inserted = buildGapPoints(
+    input, u, (value) => sampleRoute(route, value, closed), fillElevation
+  );
+
+  // Speed repair ("размазать" a fast interval over slower neighbours):
+  // re-lay the points inside a time window along the reference in proportion
+  // to time, keeping both ends of the window fixed.
+  const byIdx = new Map();
+  for (const e of inserted) {
+    if (!byIdx.has(e.afterIndex)) byIdx.set(e.afterIndex, []);
+    byIdx.get(e.afterIndex).push(e);
+  }
+  const seq = [];
+  for (let i = 0; i < n; i++) {
+    seq.push({ lat: outLat[i], lon: outLon[i], u: u[i], t: input[i].timeMs, orig: i, ins: null });
+    for (const e of byIdx.get(i) || []) {
+      seq.push({ lat: e.lat, lon: e.lon, u: e._u, t: e.timeMs, orig: null, ins: e });
+    }
+  }
+  const maxSmoothPasses = Math.min(20000, Math.max(500, seq.length * 3));
+  for (let pass = 0; pass < maxSmoothPasses; pass++) {
+    let fixedOne = false;
+    for (let k = 1; k < seq.length; k++) {
+      const dt = (seq[k].t - seq[k - 1].t) / 1000.0;
+      if (!(dt > 0)) continue;
+      const meters = Geo.distanceMeters(seq[k - 1].lat, seq[k - 1].lon, seq[k].lat, seq[k].lon);
+      if (meters / dt <= maxSpeed) continue;
+      let Lw = Math.max(0, k - 2);
+      let Rw = Math.min(seq.length - 1, k + 1);
+      if (Rw - Lw < 2) {
+        if (Rw < seq.length - 1) Rw++;
+        else if (Lw > 0) Lw--;
+      }
+      const windowSpeed = () => Math.abs(seq[Rw].u - seq[Lw].u) /
+        Math.max(0.001, (seq[Rw].t - seq[Lw].t) / 1000.0);
+      let guard = 0;
+      while (windowSpeed() > maxSpeed * 0.92 && guard++ < seq.length) {
+        const leftOk = Lw > 0;
+        const rightOk = Rw < seq.length - 1;
+        if (!leftOk && !rightOk) break;
+        let left = false;
+        if (leftOk && rightOk) {
+          const dtL = (seq[Lw].t - seq[Lw - 1].t) / 1000.0;
+          const dtR = (seq[Rw + 1].t - seq[Rw].t) / 1000.0;
+          const spL = dtL > 0 ? Math.abs(seq[Lw].u - seq[Lw - 1].u) / dtL : Infinity;
+          const spR = dtR > 0 ? Math.abs(seq[Rw + 1].u - seq[Rw].u) / dtR : Infinity;
+          left = spL <= spR;
+        } else left = leftOk;
+        if (left) Lw--; else Rw++;
+      }
+      const totalT = (seq[Rw].t - seq[Lw].t) / 1000.0;
+      if (totalT > 0) {
+        for (let j = Lw + 1; j < Rw; j++) {
+          const f = (seq[j].t - seq[Lw].t) / 1000.0 / totalT;
+          const uu = seq[Lw].u + (seq[Rw].u - seq[Lw].u) * f;
+          const vtx = sampleRoute(route, uu, closed);
+          if (!vtx) continue;
+          seq[j].u = uu;
+          seq[j].lat = vtx.lat;
+          seq[j].lon = vtx.lon;
+        }
+      }
+      fixedOne = true;
+      break;
+    }
+    if (!fixedOne) break;
+  }
+
+  for (const s of seq) {
+    if (s.orig != null) {
+      u[s.orig] = s.u;
+      outLat[s.orig] = s.lat;
+      outLon[s.orig] = s.lon;
+    } else if (s.ins) {
+      s.ins._u = s.u;
+      s.ins.lat = s.lat;
+      s.ins.lon = s.lon;
+      if (fillElevation) {
+        const vtx = sampleRoute(route, s.u, closed);
+        s.ins.ele = vtx ? (vtx.ele ?? null) : null;
+      }
+    }
+  }
+  for (const e of inserted) delete e._u;
+
+  // Final changed flags and repaired-block counter.
+  let problemBlocks = 0;
+  let inBad = false;
+  let unresolved = 0;
+  let changedTotal = 0;
+  let missingTotal = 0;
+  for (let i = 0; i < n; i++) {
+    const changed = !valid[i] ||
+      Math.abs((input[i].lat ?? 0) - outLat[i]) > 1e-9 ||
+      Math.abs((input[i].lon ?? 0) - outLon[i]) > 1e-9;
+    coordinateChanged[i] = changed;
+    if (changed) {
+      changedTotal++;
+      if (!valid[i]) missingTotal++;
+      if (!inBad) { problemBlocks++; inBad = true; }
+    } else {
+      inBad = false;
+    }
+    if (!validCoordinate(outLat[i], outLon[i])) unresolved++;
+  }
+  const filledElevations = elevationFilled.filter(Boolean).length;
+
+  let maxDeviationBefore = 0.0;
+  let maxDeviationCapped = false;
+  const searchRadius = Math.max(300.0, threshold * 4.0);
+  for (let i = 0; i < n; i++) {
+    if (!valid[i]) continue;
+    const projection = reference.nearest(input[i].lat, input[i].lon, searchRadius);
+    if (!projection) { maxDeviationCapped = true; continue; }
+    maxDeviationBefore = Math.max(maxDeviationBefore, projection.distance);
+  }
+
+  const fixedMoved = changedTotal;
+  if (!hasAnyCoordinate) warnings.add(FIX_WARNINGS.NO_GPS_RECONSTRUCTED);
+  if (fixedMoved > Math.floor(n / 2) && n > 0) warnings.add(FIX_WARNINGS.LARGE_CHANGES);
+  if (unresolved > 0) warnings.add(FIX_WARNINGS.NO_REFERENCE_COVERAGE);
+
+  return makeResult(
+    outLat, outLon, ele, coordinateChanged, elevationFilled,
+    makeStats({
+      totalPoints: n + inserted.length,
+      fixedCoordinates: changedTotal,
+      missingCoordinates: missingTotal,
+      filledElevations,
+      problemBlocks,
+      unresolvedPoints: unresolved,
+      maxDeviationBefore,
+      maxDeviationCapped,
+      maxJumpBefore,
+      distanceBefore,
+      distanceAfter: distanceWithInserted(outLat, outLon, inserted),
+      speedLimit: speedLimitStats,
+      reconstructedCoordinates: hasAnyCoordinate ? 0 : changedTotal,
+      insertedPoints: inserted.length
+    }),
+    warnings,
+    inserted
+  );
+}
+
+/**
+ * Ordinary repair for a multi-segment reference: the reference is treated as
+ * a sequence of independent polylines; the recording is laid onto the whole
+ * sequence by distance in one pass.  Simple and safe for split references.
+ */
+function repairMultiPath(input, reference, settings, speedLimitStats) {
+  const n = input.length;
+  const lat = input.map((p) => p.lat);
+  const lon = input.map((p) => p.lon);
+  const ele = input.map((p) => p.ele);
+  const coordinateChanged = new Array(n).fill(false);
+  const elevationFilled = new Array(n).fill(false);
+  const warnings = new Set([FIX_WARNINGS.REFERENCE_SEGMENTS]);
+  const fillElevation = Boolean(settings.fillMissingElevation);
+  const threshold = clamp(settings.maxDeviationMeters, 1.0, 500.0);
+  const valid = input.map((p) => validCoordinate(p.lat, p.lon));
+  const distanceBefore = distanceOfArrays(lat, lon);
+  const maxJumpBefore = maxConsecutiveDistance(lat, lon, valid);
+  const totalLength = reference.totalLength;
+  const D = rawDistancePrefix(input);
+  const totalD = D[n - 1] - D[0];
+  const scale = totalD > 1.0 ? totalLength / totalD : 0.0;
+  const u = new Array(n).fill(0.0);
+  for (let i = 0; i < n; i++) u[i] = (D[i] - D[0]) * scale;
+  let fixed = 0;
+  for (let i = 0; i < n; i++) {
+    const vtx = sampleReferenceOnePass(reference, u[i]);
+    if (!vtx || !validCoordinate(vtx.lat, vtx.lon)) continue;
+    if (valid[i]) {
+      const dist = Geo.distanceMeters(input[i].lat, input[i].lon, vtx.lat, vtx.lon);
+      if (dist <= threshold + 1e-6) continue;
+    }
+    lat[i] = vtx.lat;
+    lon[i] = vtx.lon;
+    coordinateChanged[i] = true;
+    fixed++;
+    if (fillElevation && ele[i] == null && vtx.ele != null) {
+      ele[i] = vtx.ele;
+      elevationFilled[i] = true;
+    }
+  }
+  const inserted = buildGapPoints(
+    input, u, (value) => sampleReferenceOnePass(reference, value), fillElevation
+  );
+  for (const e of inserted) delete e._u;
+  if (fixed > Math.floor(n / 2)) warnings.add(FIX_WARNINGS.LARGE_CHANGES);
+  return makeResult(
+    lat, lon, ele, coordinateChanged, elevationFilled,
+    makeStats({
+      totalPoints: n + inserted.length,
+      fixedCoordinates: fixed,
+      missingCoordinates: 0,
+      filledElevations: elevationFilled.filter(Boolean).length,
+      problemBlocks: fixed > 0 ? 1 : 0,
+      unresolvedPoints: 0,
+      maxDeviationBefore: 0.0,
+      maxDeviationCapped: false,
+      maxJumpBefore,
+      distanceBefore,
+      distanceAfter: distanceWithInserted(lat, lon, inserted),
+      speedLimit: speedLimitStats,
+      insertedPoints: inserted.length
+    }),
+    warnings,
+    inserted
+  );
+}
 
 // ---------------------------------------------------------------------------
 // TrackFixer
 // ---------------------------------------------------------------------------
-
-class DistanceAlignment {
-  constructor(phase, scale, firstDistance) {
-    this.phase = phase;
-    this.scale = scale;
-    this.firstDistance = firstDistance;
-  }
-
-  progressAt(sourceDistance) {
-    return this.phase + (sourceDistance - this.firstDistance) * this.scale;
-  }
-}
 
 class TrackFixer {
   constructor(reference, settings) {
@@ -545,1706 +1136,31 @@ class TrackFixer {
     this.settings = settings;
   }
 
-  /**
-   * Follow-reference mode cannot insert points, so a long unrecorded interval
-   * must not become one chord across the reference: that cuts off all the
-   * bends and makes the result much shorter than the route. Cap each step to
-   * about five average sampling steps; the exact global scale then spreads
-   * the bounded prefix over the whole reference.
-   */
-  boundedPrefixMeters(prefix, totalLength) {
-    if (!finite(totalLength) || totalLength <= 1.0 || prefix.length < 2) return prefix;
-    const cap = max(10.0, (5.0 * totalLength) / (prefix.length - 1));
-    const bounded = new Array(prefix.length).fill(0.0);
-    bounded[0] = prefix[0];
-    for (let index = 1; index < prefix.length; index++) {
-      const delta = clamp(prefix[index] - prefix[index - 1], 0.0, cap);
-      bounded[index] = bounded[index - 1] + delta;
-    }
-    return bounded;
-  }
-
   fix(sourceInput) {
     const input = sourceInput.map(normalizePoint);
     const n = input.length;
-    const lat = input.map((point) => point.lat);
-    const lon = input.map((point) => point.lon);
-    const ele = input.map((point) => point.ele);
-    const coordinateChanged = new Array(n).fill(false);
-    const elevationFilled = new Array(n).fill(false);
-    const speedReverted = new Array(n).fill(false);
-    const warnings = new Set();
-
-    // A recording without a single GPS fix cannot be repaired by matching
-    // points to the reference. Rebuild the whole route from the reference and
-    // the source moving time instead (FixEngine.no-GPS branch).
-    const hasAnyCoordinate = input.some((point) => validCoordinate(point.lat, point.lon));
-    if (!hasAnyCoordinate && n >= 2) {
-      return NoGpsReconstructor.reconstruct(
-        input, this.reference, this.settings.fillMissingElevation, this
-      );
-    }
-
     if (n === 0) {
-      return makeResult(lat, lon, ele, coordinateChanged, elevationFilled, emptyStats(),
-        new Set([FIX_WARNINGS.NOTHING_TO_FIX]));
+      return makeResult([], [], [], [], [], emptyStats(), new Set([FIX_WARNINGS.NOTHING_TO_FIX]));
     }
-
-    const valid = input.map((point) => validCoordinate(point.lat, point.lon));
-    const threshold = clamp(this.settings.maxDeviationMeters, 1.0, 500.0);
-    const searchRadius = max(300.0, threshold * 4.0);
-    const distanceBefore = distanceOfArrays(lat, lon);
-    const maxJumpBefore = maxConsecutiveDistance(lat, lon, valid);
-
-    const nearest = new Array(n).fill(null);
-    const deviation = new Array(n).fill(Number.POSITIVE_INFINITY);
-    for (let index = 0; index < n; index++) {
-      if (!valid[index]) continue;
-      const projection = this.reference.nearest(lat[index], lon[index], searchRadius);
-      nearest[index] = projection;
-      if (projection !== null) deviation[index] = projection.distance;
-    }
-
-    const speeds = [];
-    const spacings = [];
-    for (let index = 1; index < n; index++) {
-      if (!valid[index - 1] || !valid[index]) continue;
-      const distance = Geo.distanceMeters(lat[index - 1], lon[index - 1], lat[index], lon[index]);
-      if (distance < 5000.0) {
-        spacings.push(distance);
-        const seconds = secondsBetween(input[index - 1].timeMs, input[index].timeMs);
-        if (seconds !== null && seconds > 0.0 && distance > 0.5) {
-          const speed = distance / seconds;
-          if (speed < this.settings.maxSpeedMetersPerSecond) speeds.push(speed);
-        }
-      }
-    }
-    const medianSpeed = Geo.median(speeds) ?? 3.0;
-    const speedLimit = clamp(medianSpeed * 3.0, 10.0, 45.0);
-    const medianSpacing = Geo.median(spacings.filter((value) => value > 0.5)) ?? 5.0;
-    // Distance actually travelled according to the source sensors. It is used
-    // to spread a repaired block along the reference in the same proportion
-    // as the original intervals (fast/slow blocks stay distinguishable).
-    const sourceMedianSpeed = SourceDistance.medianSpeed(input);
-    const sourceFallbackSpeed = sourceMedianSpeed !== null && sourceMedianSpeed > 0.0
-      ? sourceMedianSpeed
-      : medianSpeed;
-    const sourcePrefix = SourceDistance.prefixMeters(input, sourceFallbackSpeed);
-    const referenceLengthForMapping = this.reference.paths.length === 1
-      ? this.reference.paths[0].totalLength
-      : this.reference.totalLength;
-    const followPrefix = this.settings.followReference
-      ? this.boundedPrefixMeters(sourcePrefix, referenceLengthForMapping)
-      : sourcePrefix;
-    const distanceAlignment = this.reference.paths.length === 1
-      ? this.computeDistanceAlignment(input, valid, followPrefix, this.reference.paths[0])
-      : null;
-    const progressAlignment = this.computeProgress(input, valid, followPrefix, medianSpeed, threshold);
-
-    if (this.settings.followReference) {
-      return this.followReference(
-        input, valid, lat, lon, ele, coordinateChanged, elevationFilled, warnings,
-        progressAlignment, distanceAlignment, nearest, deviation, followPrefix,
-        threshold, distanceBefore, maxJumpBefore, speedLimit
-      );
-    }
-
-    // Rebuilt normal mode: the reference is the only source of coordinates.
-    // The source keeps its points, times, sensors and elevation; only points
-    // farther than the threshold are replaced by the reference sampled at the
-    // source cadence.
-    return this.fitByReference(
-      input, valid, lat, lon, ele, threshold, sourcePrefix,
-      distanceAlignment, progressAlignment, distanceBefore, maxJumpBefore,
-      speedLimit, warnings
-    );
-  }
-
-  /**
-   * One global progress maps the whole recording onto exactly one pass of the
-   * reference. No phase fitting: the reference start is the start, and the
-   * scale is the reference length divided by the distance the recording says
-   * it covered. This keeps repeated laps in step and never adds a lap.
-   */
-  buildGlobalMapping(prefix, n) {
-    const paths = this.reference.paths || [];
-    const totalRef = this.reference.totalLength;
-    const totalSource = prefix[n - 1] - prefix[0];
-    const scale = totalSource > 1.0 ? totalRef / totalSource : 1.0;
-    const offsets = [];
-    let accumulated = 0.0;
-    for (const path of paths) {
-      offsets.push(accumulated);
-      accumulated += path.totalLength;
-    }
-    const sOf = new Array(n).fill(null);
-    const pathIndexOf = new Array(n).fill(-1);
-    for (let index = 0; index < n; index++) {
-      const global = clamp((prefix[index] - prefix[0]) * scale, 0.0, totalRef);
-      let pathIndex = paths.length - 1;
-      for (let candidate = 0; candidate < paths.length; candidate++) {
-        if (global < offsets[candidate] + paths[candidate].totalLength ||
-            candidate === paths.length - 1) {
-          pathIndex = candidate;
-          break;
-        }
-      }
-      pathIndexOf[index] = pathIndex;
-      sOf[index] = global - offsets[pathIndex];
-    }
-    return { sOf, pathIndexOf, scale, totalRef };
-  }
-
-  /**
-   * Reference samples with the source cadence for a stretch of the route.
-   * Used both for repairing points and for filling long recording gaps.
-   */
-  referenceSamples(mapping, from, to, fillElevation) {
-    const result = [];
-    for (let index = from; index <= to; index++) {
-      const path = this.reference.paths[mapping.pathIndexOf[index]];
-      if (!path || mapping.sOf[index] === null) continue;
-      const vertex = path.pointAt(mapping.sOf[index], path.closed);
-      if (!validCoordinate(vertex.lat, vertex.lon)) continue;
-      result.push({
-        index,
-        lat: vertex.lat,
-        lon: vertex.lon,
-        ele: fillElevation ? vertex.ele ?? null : null,
-        s: mapping.sOf[index],
-        pathIndex: mapping.pathIndexOf[index]
-      });
-    }
-    return result;
-  }
-
-  /**
-   * Long unrecorded stretches are filled along the reference, one point per
-   * source second or per ten metres, so they cannot cut a corner of the
-   * route. These are the only points added in normal repair mode.
-   */
-  insertGapPoints(input, mapping, fillElevation, blocked = null) {
-    const inserted = [];
-    for (let index = 1; index < input.length; index++) {
-      if (blocked && (blocked[index - 1] || blocked[index])) continue;
-      if (input[index].segmentIndex !== input[index - 1].segmentIndex) continue;
-      const seconds = secondsBetween(input[index - 1].timeMs, input[index].timeMs);
-      if (seconds === null || seconds < GAP_MIN_SECONDS) continue;
-      const start = mapping.sOf[index - 1];
-      const end = mapping.sOf[index];
-      const pathIndex = mapping.pathIndexOf[index];
-      if (start === null || end === null || pathIndex < 0) continue;
-      if (mapping.pathIndexOf[index - 1] !== pathIndex) continue;
-      const path = this.reference.paths[pathIndex];
-      if (!path) continue;
-      let delta = end - start;
-      if (path.closed && abs(delta) > path.totalLength * 0.5) {
-        delta = delta > 0 ? delta - path.totalLength : delta + path.totalLength;
-      }
-      if (abs(delta) < GAP_MIN_REFERENCE_METERS) continue;
-      const count = min(2000, max(1, Math.floor(seconds)));
-      const totalMillis = input[index].timeMs - input[index - 1].timeMs;
-      for (let step = 1; step <= count; step++) {
-        const fraction = step / (count + 1);
-        const vertex = path.pointAt(start + delta * fraction, path.closed);
-        if (!validCoordinate(vertex.lat, vertex.lon)) continue;
-        inserted.push({
-          afterIndex: index - 1,
-          lat: vertex.lat,
-          lon: vertex.lon,
-          ele: fillElevation ? vertex.ele ?? null : null,
-          timeMs: Math.round(input[index - 1].timeMs + totalMillis * fraction),
-          segmentIndex: input[index].segmentIndex
-        });
-      }
-    }
-    return inserted;
-  }
-
-  /**
-   * Rebuilt normal repair. The reference has priority: it is treated as a
-   * continuous polyline and sampled once per source point (the source's
-   * cadence, one second or more often), interpolating in a straight line
-   * between the reference vertices. Every point whose deviation from that
-   * sample exceeds the threshold becomes part of a segment, and only its
-   * lat/lon are replaced. Times, point order, sensors and existing elevation
-   * are never touched. Long recording gaps receive intermediate reference
-   * points so that they do not cut the corners of the route.
-   */
-  fitByReference(
-    input, valid, lat, lon, ele, threshold, sourcePrefix,
-    alignment, progress, distanceBefore, maxJumpBefore, speedLimit, warnings
-  ) {
-    const n = input.length;
-    const coordinateChanged = new Array(n).fill(false);
-    const elevationFilled = new Array(n).fill(false);
-    const speedReverted = new Array(n).fill(false);
-    const pathCount = this.reference.paths.length;
-    const fillElevation = Boolean(this.settings.fillMissingElevation);
-    const speedLimitForGuard = finite(this.settings.speedLimitMetersPerSecond) &&
-      this.settings.speedLimitMetersPerSecond > 0.0
+    const cycling = isCycling(this.settings.activityType, input);
+    const speedLimitStats = finite(this.settings.speedLimitMetersPerSecond) &&
+      this.settings.speedLimitMetersPerSecond > 0
       ? this.settings.speedLimitMetersPerSecond
       : SpeedLimit.maxMetersPerSecond(input, this.settings.activityType);
-    const globalMapping = this.buildGlobalMapping(
-      this.boundedPrefixMeters(sourcePrefix, this.reference.totalLength), n
-    );
-    // Endpoints of physically impossible jumps are placed by travelled
-    // progress, not by their misleading recorded position.
-    const spikeEndpoint = new Array(n).fill(false);
-    for (let index = 1; index < n; index++) {
-      if (!valid[index - 1] || !valid[index]) continue;
-      if (input[index].segmentIndex !== input[index - 1].segmentIndex) continue;
-      const seconds = secondsBetween(input[index - 1].timeMs, input[index].timeMs);
-      if (seconds === null || seconds <= 0.0) continue;
-      const meters = Geo.distanceMeters(
-        lat[index - 1], lon[index - 1], lat[index], lon[index]
-      );
-      if (meters / seconds > max(20.0, speedLimitForGuard * 2.0)) {
-        // Adjacent fast intervals merge into one repaired segment.
-        for (let neighbor = max(0, index - 8); neighbor <= min(n - 1, index + 7); neighbor++) {
-          spikeEndpoint[neighbor] = true;
-        }
-      }
+    if (this.settings.followReference) {
+      return followByReference(input, this.reference, this.settings, cycling, speedLimitStats);
     }
-    const sOf = new Array(n).fill(null);
-    const pathIndexOf = new Array(n).fill(-1);
-    const searchRadius = max(300.0, threshold * 4.0);
-    const sourceLength = sourcePrefix[n - 1] - sourcePrefix[0];
-    const firstPath = this.reference.paths[0];
-    // A recording longer than an open reference is laid onto one pass of it:
-    // repeated or back-and-forth stretches must not create extra distance.
-    const forceOnePass = firstPath && !firstPath.closed && firstPath.totalLength > 1.0 &&
-      (sourceLength > firstPath.totalLength * 1.2 ||
-        sourceLength < firstPath.totalLength * 0.2 ||
-        distanceBefore < firstPath.totalLength * 0.2);
-    for (let index = 0; index < n; index++) {
-      if (forceOnePass) {
-        sOf[index] = globalMapping.sOf[index];
-        pathIndexOf[index] = 0;
-        continue;
-      }
-      if (!valid[index]) continue;
-      const candidates = this.reference.nearestCandidates(
-        lat[index], lon[index], searchRadius, 12
-      );
-      if (candidates.length === 0) continue;
-      const predicted = globalMapping.sOf[index];
-      let best = null;
-      let bestScore = Number.POSITIVE_INFINITY;
-      for (const candidate of candidates) {
-        const path = this.reference.paths[candidate.pathIndex];
-        let difference = abs(candidate.s - predicted);
-        if (path && path.closed && path.totalLength > 1.0) {
-          difference %= path.totalLength;
-          if (difference > path.totalLength * 0.5) difference = path.totalLength - difference;
-        }
-        const score = candidate.distance + difference * 0.05;
-        if (score < bestScore) {
-          bestScore = score;
-          best = candidate;
-        }
-      }
-      if (best) {
-        sOf[index] = best.s;
-        pathIndexOf[index] = best.pathIndex;
-      }
-    }
-    const step = globalMapping.scale;
-    for (let index = 1; index < n; index++) {
-      if (sOf[index] !== null || sOf[index - 1] === null) continue;
-      sOf[index] = sOf[index - 1] + (sourcePrefix[index] - sourcePrefix[index - 1]) * step;
-      pathIndexOf[index] = pathIndexOf[index - 1];
-    }
-    for (let index = n - 2; index >= 0; index--) {
-      if (sOf[index] !== null || sOf[index + 1] === null) continue;
-      sOf[index] = sOf[index + 1] - (sourcePrefix[index + 1] - sourcePrefix[index]) * step;
-      pathIndexOf[index] = pathIndexOf[index + 1];
-    }
-    // A neighbourhood around an impossible jump is re-laid between the two
-    // unaffected ends, so the repair follows the reference instead of the
-    // teleporting GPS fix. One-pass mode already has a monotonic mapping.
-    let spikeCursor = 0;
-    if (!forceOnePass) {
-    while (spikeCursor < n) {
-      if (!spikeEndpoint[spikeCursor]) {
-        spikeCursor++;
-        continue;
-      }
-      let end = spikeCursor;
-      while (end + 1 < n && spikeEndpoint[end + 1]) end++;
-      const before = spikeCursor - 1;
-      const after = end + 1;
-      if (before >= 0 && after < n && sOf[before] !== null && sOf[after] !== null &&
-          pathIndexOf[before] === pathIndexOf[after]) {
-        const span = sourcePrefix[after] - sourcePrefix[before];
-        for (let index = spikeCursor; index <= end; index++) {
-          const fraction = span > 0.0
-            ? clamp((sourcePrefix[index] - sourcePrefix[before]) / span, 0.0, 1.0)
-            : (index - before) / (end - before + 2);
-          sOf[index] = sOf[before] + (sOf[after] - sOf[before]) * fraction;
-          pathIndexOf[index] = pathIndexOf[before];
-        }
-      }
-      spikeCursor = end + 1;
-    }
-    }
-    const mapping = { sOf, pathIndexOf, scale: step, totalRef: this.reference.totalLength };
-
-    const refLat = new Array(n).fill(null);
-    const refLon = new Array(n).fill(null);
-    const refEle = new Array(n).fill(null);
-    const deviation = new Array(n).fill(Number.POSITIVE_INFINITY);
-    for (const sample of this.referenceSamples(mapping, 0, n - 1, fillElevation)) {
-      const index = sample.index;
-      refLat[index] = sample.lat;
-      refLon[index] = sample.lon;
-      refEle[index] = sample.ele;
-      if (valid[index]) {
-        deviation[index] = Geo.distanceMeters(lat[index], lon[index], sample.lat, sample.lon);
-      }
-    }
-
-    const deviationBefore = deviation.slice();
-    let bad = new Array(n).fill(false);
-    for (let index = 0; index < n; index++) {
-      if (refLat[index] === null) continue;
-      // One-pass mode is the reference priority at its strictest: the whole
-      // recording is re-laid on the reference, not only deviating stretches.
-      bad[index] = forceOnePass || !valid[index] || deviation[index] > threshold;
-    }
-
-    // Endpoints of physically impossible jumps are re-laid from the
-    // reference too, even when the jump was in the original recording.
-    for (let index = 0; index < n; index++) {
-      if (spikeEndpoint[index] && refLat[index] !== null) bad[index] = true;
-    }
-    const segments = [];
-    let cursor = 0;
-    while (cursor < n) {
-      if (!bad[cursor]) {
-        cursor++;
-        continue;
-      }
-      let end = cursor;
-      while (end + 1 < n && bad[end + 1]) end++;
-      segments.push({ start: cursor, end });
-      cursor = end + 1;
-    }
-    // Replace bad segments using monotonic interpolation along reference to avoid teleports.
-    const monoProtected = new Array(n).fill(false);
-    if (!forceOnePass && firstPath && this.reference.paths.length === 1) {
-      for (const segment of segments) {
-        let left = segment.start - 1;
-        while (left >= 0 && (sOf[left] == null)) left--;
-        let right = segment.end + 1;
-        while (right < n && (sOf[right] == null)) right++;
-        if (left < 0 || right >= n) continue;
-        const sLeft = sOf[left];
-        const sRight = sOf[right];
-        const tLeft = input[left].timeMs;
-        const tRight = input[right].timeMs;
-        if (!Number.isFinite(sLeft) || !Number.isFinite(sRight)) continue;
-        if (!Number.isFinite(tLeft) || !Number.isFinite(tRight) || tRight === tLeft) continue;
-        // Only when anchors go forward along reference; backward/wrap would be wrong.
-        if (sRight < sLeft) continue;
-        const monoS = new Array(n).fill(null);
-        const monoP = new Array(n).fill(0);
-        for (let i = segment.start; i <= segment.end; i++) {
-          const ti = input[i].timeMs;
-          if (!Number.isFinite(ti)) continue;
-          let t = (ti - tLeft) / (tRight - tLeft);
-          if (t < 0) t = 0; if (t > 1) t = 1;
-          monoS[i] = sLeft + t * (sRight - sLeft);
-          monoP[i] = 0;
-        }
-        const monoMapping = { sOf: monoS, pathIndexOf: monoP };
-        for (const sample of this.referenceSamples(monoMapping, segment.start, segment.end, fillElevation)) {
-          const index = sample.index;
-          refLat[index] = sample.lat;
-          refLon[index] = sample.lon;
-          refEle[index] = sample.ele;
-          monoProtected[index] = true;
-        }
-      }
-    }
-
-    for (const segment of segments) {
-      for (let index = segment.start; index <= segment.end; index++) {
-        applyVertex(
-          index,
-          {
-            lat: refLat[index],
-            lon: refLon[index],
-            ele: fillElevation ? refEle[index] : null
-          },
-          lat, lon, ele, coordinateChanged, elevationFilled
-        );
-      }
-    }
-
-    if (fillElevation) {
-      for (let index = 0; index < n; index++) {
-        if (ele[index] !== null || refEle[index] === null) continue;
-        ele[index] = refEle[index];
-        elevationFilled[index] = true;
-      }
-    }
-
-    // The workout speed limit stays in force after the repair as well: a
-    // repaired point that creates an implausible jump is reverted to its
-    // recorded coordinate, while an original fast interval is never touched.
-    // One-pass mode follows a monotonic reference mapping and needs no
-    // per-point rollback; the guard stays for every other repair.
-    if (!forceOnePass) {
-      const protectedFlags = new Array(n).fill(false);
-      for (let i = 0; i < n; i++) protectedFlags[i] = !!(spikeEndpoint[i] || monoProtected[i]);
-      this.revertImplausibleSpeeds(
-        input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted,
-        speedLimitForGuard, null, null, protectedFlags
-      );
-      this.smoothRemainingJumps(input, lat, lon, coordinateChanged, speedLimitForGuard, this.reference);
-    }
-
-    // Filling a gap next to a point the speed guard had to revert would just
-    // teleport the first inserted point away from the recorded coordinate.
-    const inserted = forceOnePass ? [] : this.insertGapPoints(input, mapping, fillElevation);
-
-    let fixedCoordinates = 0;
-    let missingCoordinates = 0;
-    let unresolved = 0;
-    for (let index = 0; index < n; index++) {
-      if (coordinateChanged[index]) {
-        fixedCoordinates++;
-        if (!valid[index]) missingCoordinates++;
-      }
-      if (bad[index] && !coordinateChanged[index] && !speedReverted[index]) unresolved++;
-    }
-    const finiteDeviations = deviationBefore.filter((value) => Number.isFinite(value));
-    const maxDeviationBefore = finiteDeviations.length
-      ? finiteDeviations.reduce((a, b) => max(a, b), 0.0)
-      : 0.0;
-
-    if (fixedCoordinates > Math.floor(n / 2) && n > 0) warnings.add(FIX_WARNINGS.LARGE_CHANGES);
-    if (unresolved > 0) warnings.add(FIX_WARNINGS.NO_REFERENCE_COVERAGE);
-    if (pathCount > 1) warnings.add(FIX_WARNINGS.REFERENCE_SEGMENTS);
-    if (segments.length === 0) warnings.add(FIX_WARNINGS.NOTHING_TO_FIX);
-
-    return makeResult(
-      lat, lon, ele, coordinateChanged, elevationFilled,
-      makeStats({
-        totalPoints: n + inserted.length,
-        fixedCoordinates,
-        missingCoordinates,
-        filledElevations: elevationFilled.filter(Boolean).length,
-        problemBlocks: segments.length,
-        unresolvedPoints: unresolved,
-        maxDeviationBefore,
-        maxDeviationCapped: deviation.some((value) => !Number.isFinite(value)),
-        maxJumpBefore,
-        distanceBefore,
-        distanceAfter: distanceWithInserted(lat, lon, inserted),
-        speedLimit,
-        insertedPoints: inserted.length
-      }),
-      warnings,
-      inserted
-    );
-  }
-
-  /**
-   * "Follow the reference" mode. The coordinate of every point is taken from
-   * the reference route; time, elevation and all sensor values stay as in the
-   * source file.
-   */
-  followReference(
-    input, valid, lat, lon, ele, coordinateChanged, elevationFilled, warnings,
-    progress, distanceAlignment, nearest, deviation, sourcePrefix,
-    threshold, distanceBefore, maxJumpBefore, speedLimit
-  ) {
-    const n = input.length;
-    let changed = 0;
-    let missingPlaced = 0;
-    let unresolved = 0;
-
     const singlePath = this.reference.paths.length === 1;
-    const firstPath = singlePath ? this.reference.paths[0] : null;
-    const totalSource = sourcePrefix[n - 1] - sourcePrefix[0];
-    const sourceIsTooLong = firstPath !== null &&
-      firstPath.totalLength > 1.0 &&
-      totalSource > firstPath.totalLength * 1.2;
-
-    // Follow-reference mode takes the route from the reference, so one
-    // recording is mapped onto exactly one pass of it: from the start of
-    // the reference to its end, in the reference direction. Fitting the
-    // phase and direction to the (possibly sparse) GPS fixes is wrong here:
-    // a sparse recording can fit a reversed or rotated mapping and then
-    // covers only part of the route.
-    const alignmentPath = firstPath;
-    const globalFirst = distanceAlignment !== null && alignmentPath !== null &&
-      !sourceIsTooLong;
-    const effectiveAlignment = globalFirst && alignmentPath
-      ? new DistanceAlignment(0.0, alignmentPath.totalLength / totalSource, sourcePrefix[0])
-      : distanceAlignment;
-
-    const s = new Array(n).fill(null);
-    const pathOf = new Array(n).fill(-1);
-    if (globalFirst) {
-      for (let index = 0; index < n; index++) {
-        s[index] = effectiveAlignment.progressAt(sourcePrefix[index]);
-        pathOf[index] = 0;
-      }
-    } else {
-      for (let index = 0; index < n; index++) {
-        const aligned = progress.s[index];
-        if (aligned !== null) {
-          s[index] = aligned;
-          pathOf[index] = clamp(progress.pathIndex[index], 0, this.reference.paths.length - 1);
-        }
-      }
-      if (s.some((value) => value !== null)) {
-        const step = progress.scale * (progress.direction < 0 ? -1.0 : 1.0);
-        for (let index = 1; index < n; index++) {
-          if (s[index] !== null || s[index - 1] === null) continue;
-          s[index] = s[index - 1] + (sourcePrefix[index] - sourcePrefix[index - 1]) * step;
-          pathOf[index] = pathOf[index - 1];
-        }
-        for (let index = n - 2; index >= 0; index--) {
-          if (s[index] !== null || s[index + 1] === null) continue;
-          s[index] = s[index + 1] - (sourcePrefix[index + 1] - sourcePrefix[index]) * step;
-          pathOf[index] = pathOf[index + 1];
-        }
-      }
-    }
-
-    for (let index = 0; index < n; index++) {
-      let position = s[index];
-      let pathIndex = pathOf[index];
-      if (position === null && effectiveAlignment !== null) {
-        position = effectiveAlignment.progressAt(sourcePrefix[index]);
-        pathIndex = 0;
-      }
-      if (position === null) {
-        const projection = nearest[index];
-        if (!projection) continue;
-        position = projection.s;
-        pathIndex = projection.pathIndex;
-      }
-      if (pathIndex < 0) {
-        unresolved++;
-        continue;
-      }
-      const path = this.reference.paths[pathIndex];
-      if (!path) {
-        unresolved++;
-        continue;
-      }
-      const vertex = path.pointAt(position, path.closed);
-      if (!validCoordinate(vertex.lat, vertex.lon)) {
-        unresolved++;
-        continue;
-      }
-      if (!valid[index]) missingPlaced++;
-      lat[index] = vertex.lat;
-      lon[index] = vertex.lon;
-      coordinateChanged[index] = true;
-      changed++;
-      if (this.settings.fillMissingElevation && ele[index] === null && vertex.ele != null) {
-        ele[index] = vertex.ele;
-        elevationFilled[index] = true;
-      }
-    }
-
-    const filledElevations = elevationFilled.filter(Boolean).length;
-    const finiteDeviations = deviation.filter((value) => Number.isFinite(value));
-    const maxDeviationBefore = finiteDeviations.length
-      ? finiteDeviations.reduce((a, b) => max(a, b), 0.0)
-      : 0.0;
-    const maxDeviationCapped = deviation.some((value) => !Number.isFinite(value));
-
-    if (changed > Math.floor(n / 2) && n > 0) warnings.add(FIX_WARNINGS.LARGE_CHANGES);
-    if (unresolved > 0) warnings.add(FIX_WARNINGS.NO_REFERENCE_COVERAGE);
-    if (this.reference.paths.length > 1) warnings.add(FIX_WARNINGS.REFERENCE_SEGMENTS);
-
-    return makeResult(
-      lat, lon, ele, coordinateChanged, elevationFilled,
-      makeStats({
-        totalPoints: n,
-        fixedCoordinates: changed,
-        missingCoordinates: missingPlaced,
-        filledElevations,
-        problemBlocks: 0,
-        unresolvedPoints: unresolved,
-        maxDeviationBefore,
-        maxDeviationCapped,
-        maxJumpBefore,
-        distanceBefore,
-        distanceAfter: distanceOfArrays(lat, lon),
-        speedLimit,
-        reconstructedCoordinates: changed
-      }),
-      warnings
+    if (!singlePath) return repairMultiPath(input, this.reference, this.settings, speedLimitStats);
+    return repairSinglePath(
+      input, this.reference, this.reference.paths[0], this.settings, cycling, speedLimitStats
     );
-  }
-
-  /**
-   * Aligns the source points to the reference by dynamic programming. The
-   * cost combines the geometric distance and the difference between the
-   * source distance travelled and the reference distance between points.
-   */
-  computeProgress(input, valid, sourcePrefix, medianSpeed, threshold) {
-    const n = input.length;
-    const empty = {
-      s: new Array(n).fill(null),
-      pathIndex: new Array(n).fill(-1),
-      direction: 1,
-      scale: 1.0
-    };
-    if (this.reference.paths.length !== 1) return empty;
-    const path = this.reference.paths[0];
-    const radius = max(150.0, threshold * 5.0);
-    const candidateLists = new Array(n).fill(null);
-    const indices = [];
-    for (let index = 0; index < n; index++) {
-      if (!valid[index]) continue;
-      const lat = input[index].lat;
-      const lon = input[index].lon;
-      if (!finite(lat) || !finite(lon)) continue;
-      // The first GPS fix may be far from the route while the source distance
-      // still shows that the recording began at the route start.
-      const pointRadius = indices.length === 0
-        ? max(radius, FIRST_POINT_SEARCH_RADIUS_METERS)
-        : radius;
-      const candidates = path.candidates(lat, lon, pointRadius);
-      if (!candidates || candidates.length === 0) continue;
-      candidateLists[index] = candidates;
-      indices.push(index);
-    }
-    if (indices.length < 2) return empty;
-
-    const forward = this.alignDirection(path, indices, candidateLists, input, sourcePrefix, medianSpeed, 1);
-    const backward = this.alignDirection(path, indices, candidateLists, input, sourcePrefix, medianSpeed, -1);
-    let chosen;
-    if (forward === null || backward === null) chosen = forward ?? backward;
-    else chosen = forward.cost <= backward.cost ? forward : backward;
-    if (!chosen) return empty;
-
-    const resultS = new Array(n).fill(null);
-    const resultPath = new Array(n).fill(-1);
-    for (let position = 0; position < indices.length; position++) {
-      const index = indices[position];
-      resultS[index] = chosen.progress[position];
-      resultPath[index] = 0;
-    }
-    const first = indices[0];
-    const last = indices[indices.length - 1];
-    const sourceSpan = sourcePrefix[last] - sourcePrefix[first];
-    let scale = 1.0;
-    if (sourceSpan > 1.0) {
-      const progressSpan = chosen.direction > 0
-        ? chosen.progress[chosen.progress.length - 1] - chosen.progress[0]
-        : chosen.progress[0] - chosen.progress[chosen.progress.length - 1];
-      const candidate = progressSpan / sourceSpan;
-      scale = finite(candidate) && candidate > 0.05 ? candidate : 1.0;
-    }
-    return {
-      s: resultS,
-      pathIndex: resultPath,
-      direction: chosen.direction,
-      scale: clamp(scale, 0.25, 4.0)
-    };
-  }
-
-  /**
-   * Finds one phase and one scale that map the recorder's cumulative distance
-   * onto the reference. The scale is exactly reference/totalSource: letting it
-   * drift makes a repeated stadium route gain or lose a whole lap.
-   */
-  computeDistanceAlignment(input, valid, sourcePrefix, path) {
-    const indices = [];
-    for (let index = 0; index < input.length; index++) {
-      if (!valid[index]) continue;
-      if (input[index].lat === null || input[index].lon === null) continue;
-      indices.push(index);
-    }
-    if (indices.length < 10) return null;
-    const first = indices[0];
-    const totalSource = sourcePrefix[sourcePrefix.length - 1] - sourcePrefix[0];
-    if (totalSource < 20.0) return null;
-    const baseScale = path.totalLength / totalSource;
-    if (!finite(baseScale) || baseScale <= 0.0) return null;
-    const scales = [baseScale];
-    const coarseStep = max(5.0, path.totalLength / DISTANCE_ALIGNMENT_PHASE_STEPS);
-    let bestPhase = 0.0;
-    let bestScale = baseScale;
-    let bestCost = Number.POSITIVE_INFINITY;
-    let phase = 0.0;
-    while (phase < path.totalLength) {
-      for (const scale of scales) {
-        const cost = this.distanceAlignmentCost(
-          path, indices, input, sourcePrefix, sourcePrefix[first], phase, scale
-        );
-        if (cost < bestCost) {
-          bestCost = cost;
-          bestPhase = phase;
-          bestScale = scale;
-        }
-      }
-      phase += coarseStep;
-    }
-    const refineStep = max(1.0, coarseStep / 8.0);
-    let refinedPhase = bestPhase - coarseStep;
-    while (refinedPhase <= bestPhase + coarseStep) {
-      const cost = this.distanceAlignmentCost(
-        path, indices, input, sourcePrefix, sourcePrefix[first], refinedPhase, bestScale
-      );
-      if (cost < bestCost) {
-        bestCost = cost;
-        bestPhase = refinedPhase;
-      }
-      refinedPhase += refineStep;
-    }
-    return new DistanceAlignment(bestPhase, bestScale, sourcePrefix[first]);
-  }
-
-  distanceAlignmentCost(path, indices, input, sourcePrefix, firstDistance, phase, scale) {
-    let cost = 0.0;
-    for (const index of indices) {
-      const s = phase + (sourcePrefix[index] - firstDistance) * scale;
-      const vertex = path.pointAt(s, path.closed);
-      cost += min(
-        Geo.distanceMeters(input[index].lat, input[index].lon, vertex.lat, vertex.lon),
-        DISTANCE_ALIGNMENT_CAP_METERS
-      );
-    }
-    return cost;
-  }
-
-  /**
-   * Keeps the real GPS projection on the lap selected by the distance
-   * alignment, preventing jumps at the edge of a repaired block.
-   */
-  snapProjectionToLap(path, predicted, actual) {
-    let difference = actual - predicted;
-    if (path.repeatLapCount > 1) {
-      const lap = path.repeatLapLength;
-      if (lap > 1.0) difference -= Math.round(difference / lap) * lap;
-    } else if (path.closed && path.totalLength > 1.0) {
-      difference %= path.totalLength;
-      if (difference > path.totalLength * 0.5) difference -= path.totalLength;
-      if (difference < -path.totalLength * 0.5) difference += path.totalLength;
-    }
-    return predicted + difference;
-  }
-
-  /**
-   * Selects the reference copy used as a repair anchor among physically close
-   * copies of a repeated loop using the distance-aligned progress.
-   */
-  chooseAnchorProjection(candidates, predicted, path) {
-    if (!candidates || candidates.length === 0) return null;
-    let nearest = candidates[0];
-    for (const candidate of candidates) {
-      if (candidate.distance < nearest.distance) nearest = candidate;
-    }
-    const physicalTolerance = max(10.0, nearest.distance + 5.0);
-    const nearby = candidates.filter((candidate) => candidate.distance <= physicalTolerance);
-    let best = null;
-    let bestDifference = Number.POSITIVE_INFINITY;
-    for (const candidate of nearby) {
-      let difference = candidate.s - predicted;
-      if (path && path.closed && path.totalLength > 1.0) {
-        difference %= path.totalLength;
-        if (difference > path.totalLength * 0.5) difference -= path.totalLength;
-        if (difference < -path.totalLength * 0.5) difference += path.totalLength;
-      }
-      if (abs(difference) < bestDifference) {
-        bestDifference = abs(difference);
-        best = candidate;
-      }
-    }
-    return best;
-  }
-
-  alignDirection(path, indices, candidateLists, input, sourcePrefix, medianSpeed, direction) {
-    const firstCandidates = candidateLists[indices[0]];
-    if (!firstCandidates) return null;
-    let best = null;
-    for (let firstIndex = 0; firstIndex < firstCandidates.length; firstIndex++) {
-      const alignment = this.alignWithPhase(
-        path, indices, candidateLists, input, sourcePrefix,
-        medianSpeed, direction, firstIndex
-      );
-      if (!alignment) continue;
-      if (best === null || alignment.cost < best.cost) best = alignment;
-    }
-    return best;
-  }
-
-  alignWithPhase(path, indices, candidateLists, input, sourcePrefix, medianSpeed, direction, forcedFirst) {
-    const firstCandidates = candidateLists[indices[0]];
-    if (!firstCandidates || forcedFirst < 0 || forcedFirst >= firstCandidates.length) return null;
-    const firstSource = sourcePrefix[indices[0]];
-    const phase = direction > 0
-      ? firstCandidates[forcedFirst].s - firstSource
-      : firstCandidates[forcedFirst].s + firstSource;
-
-    let costs = new Array(firstCandidates.length).fill(Number.POSITIVE_INFINITY);
-    let positions = new Array(firstCandidates.length).fill(0.0);
-    costs[forcedFirst] = firstCandidates[forcedFirst].distance * CANDIDATE_DISTANCE_WEIGHT;
-    positions[forcedFirst] = firstCandidates[forcedFirst].s;
-    const backPointers = [new Array(firstCandidates.length).fill(-1)];
-    const positionHistory = [positions.slice()];
-
-    for (let position = 1; position < indices.length; position++) {
-      const previousIndex = indices[position - 1];
-      const currentIndex = indices[position];
-      const previousCandidates = candidateLists[previousIndex];
-      const currentCandidates = candidateLists[currentIndex];
-      if (!previousCandidates || !currentCandidates) return null;
-      const expectedS = direction > 0
-        ? sourcePrefix[currentIndex] + phase
-        : phase - sourcePrefix[currentIndex];
-
-      const nextCosts = new Array(currentCandidates.length).fill(Number.POSITIVE_INFINITY);
-      const nextPositions = new Array(currentCandidates.length).fill(0.0);
-      const back = new Array(currentCandidates.length).fill(-1);
-      let expected = sourcePrefix[currentIndex] - sourcePrefix[previousIndex];
-      if (expected <= 0.0) {
-        const seconds = secondsBetween(input[previousIndex].timeMs, input[currentIndex].timeMs);
-        if (seconds !== null && seconds > 0.0) expected = seconds * medianSpeed;
-      }
-      if (expected < 0.0) expected = 0.0;
-
-      for (let candidateIndex = 0; candidateIndex < currentCandidates.length; candidateIndex++) {
-        const candidate = currentCandidates[candidateIndex];
-        const phaseCost = this.branchPhaseCost(candidate.s, expectedS, path);
-        let bestCost = Number.POSITIVE_INFINITY;
-        let bestPosition = 0.0;
-        let bestPrevious = -1;
-        for (let previousCandidateIndex = 0;
-             previousCandidateIndex < previousCandidates.length;
-             previousCandidateIndex++) {
-          const previousPosition = positions[previousCandidateIndex];
-          let delta;
-          if (direction > 0) {
-            const base = candidate.s - previousPosition;
-            delta = path.closed
-              ? base + Math.round((expected - base) / path.totalLength) * path.totalLength
-              : base;
-          } else {
-            const base = previousPosition - candidate.s;
-            delta = path.closed
-              ? base + Math.round((expected - base) / path.totalLength) * path.totalLength
-              : base;
-          }
-          if (delta < -1.0) continue;
-          const error = abs(delta - expected);
-          const total = costs[previousCandidateIndex] +
-            error * TRANSITION_DISTANCE_WEIGHT +
-            candidate.distance * CANDIDATE_DISTANCE_WEIGHT +
-            phaseCost;
-          if (total < bestCost) {
-            bestCost = total;
-            bestPrevious = previousCandidateIndex;
-            bestPosition = direction > 0
-              ? previousPosition + delta
-              : previousPosition - delta;
-          }
-        }
-        if (bestPrevious >= 0) {
-          nextCosts[candidateIndex] = bestCost;
-          nextPositions[candidateIndex] = bestPosition;
-          back[candidateIndex] = bestPrevious;
-        }
-      }
-      costs = nextCosts;
-      positions = nextPositions;
-      backPointers.push(back);
-      positionHistory.push(positions.slice());
-    }
-
-    let bestCandidate = -1;
-    let bestCost = Number.POSITIVE_INFINITY;
-    for (let candidateIndex = 0; candidateIndex < costs.length; candidateIndex++) {
-      if (costs[candidateIndex] < bestCost) {
-        bestCost = costs[candidateIndex];
-        bestCandidate = candidateIndex;
-      }
-    }
-    if (bestCandidate < 0) return null;
-
-    const progress = new Array(indices.length).fill(0.0);
-    let candidateIndex = bestCandidate;
-    for (let position = indices.length - 1; position >= 0; position--) {
-      progress[position] = positionHistory[position][candidateIndex];
-      if (position > 0) {
-        candidateIndex = backPointers[position][candidateIndex];
-        if (candidateIndex < 0) return null;
-      }
-    }
-    return { progress, direction, cost: bestCost };
-  }
-
-  /**
-   * Weak absolute check: the travelled source distance predicts where on the
-   * reference the point should be.
-   */
-  branchPhaseCost(s, expectedS, path) {
-    let difference = abs(s - expectedS);
-    if (path.closed) {
-      difference %= path.totalLength;
-      if (difference > path.totalLength * 0.5) difference = path.totalLength - difference;
-    }
-    return difference > PHASE_TOLERANCE_METERS
-      ? (difference - PHASE_TOLERANCE_METERS) * PHASE_WEIGHT
-      : 0.0;
-  }
-
-  /**
-   * Find runs where the GPS coordinate stopped updating although the rider
-   * kept moving.
-   */
-  detectFrozenRuns(input, valid, nearest) {
-    const result = [];
-    let index = 0;
-    while (index < input.length) {
-      if (!valid[index]) {
-        index++;
-        continue;
-      }
-      let end = index;
-      while (end + 1 < input.length &&
-          valid[end + 1] &&
-          Geo.distanceMeters(
-            input[end].lat, input[end].lon,
-            input[end + 1].lat, input[end + 1].lon
-          ) <= FROZEN_MAX_MOVE_METERS) {
-        end++;
-      }
-      if (end - index >= 2 && this.frozenRunShowsMovement(input, index, end, valid, nearest)) {
-        result.push({ start: index, end });
-      }
-      index = end + 1;
-    }
-    return result;
-  }
-
-  frozenRunShowsMovement(input, start, end, valid, nearest) {
-    const duration = secondsBetween(input[start].timeMs, input[end].timeMs);
-    const startDistance = pointDistance(input[start]);
-    const endDistance = pointDistance(input[end]);
-    const sensorDistance = startDistance !== null && endDistance !== null
-      ? endDistance - startDistance
-      : null;
-    const speeds = [];
-    for (let index = start; index <= end; index++) {
-      const speed = pointSpeed(input[index]);
-      if (speed !== null) speeds.push(speed);
-    }
-    const averageSpeed = speeds.length
-      ? speeds.reduce((sum, value) => sum + value, 0.0) / speeds.length
-      : null;
-    const referenceGap = this.routeGap(start, end, valid, nearest);
-
-    if (sensorDistance !== null && sensorDistance >= FROZEN_MIN_SENSOR_DISTANCE_METERS) return true;
-    if (sensorDistance !== null && sensorDistance >= 5.0 &&
-        averageSpeed !== null && averageSpeed >= 1.5 &&
-        referenceGap !== null && referenceGap >= 20.0) {
-      return true;
-    }
-    if (averageSpeed !== null && averageSpeed >= 2.0 &&
-        duration !== null && duration >= 5.0 &&
-        referenceGap !== null && referenceGap >= 20.0) {
-      return true;
-    }
-    // Last resort for files without speed or distance extensions.
-    return sensorDistance === null && averageSpeed === null &&
-      duration !== null && duration >= 15.0 &&
-      referenceGap !== null && referenceGap >= 50.0;
-  }
-
-  routeGap(start, end, valid, nearest) {
-    const leftIndex = start > 0 && valid[start - 1] ? start - 1 : start;
-    const rightIndex = end + 1 < valid.length && valid[end + 1] ? end + 1 : end;
-    const left = nearest[leftIndex];
-    const right = nearest[rightIndex];
-    if (!left || !right) return null;
-    if (left.pathIndex !== right.pathIndex) return null;
-    const path = this.reference.paths[left.pathIndex];
-    if (!path) return null;
-    if (!path.closed) return abs(right.s - left.s);
-    const forward = path.forwardLength(left.s, right.s);
-    const backward = path.backwardLength(left.s, right.s);
-    if (forward === null || forward === undefined ||
-        backward === null || backward === undefined) return null;
-    return min(forward, backward);
-  }
-
-  findAnchor(start, step, valid, deviation, threshold) {
-    let index = start;
-    let checked = 0;
-    while (index >= 0 && index < valid.length && checked < 40) {
-      if (valid[index] && deviation[index] <= threshold * 1.5) return index;
-      index += step;
-      checked++;
-    }
-    return null;
-  }
-
-  /**
-   * Fallback for a block that touches the very start or end of the track.
-   * The last real fix before a lost tail can itself be far from the reference.
-   */
-  findEdgeAnchor(start, step, valid, deviation, threshold) {
-    let index = start;
-    let checked = 0;
-    const limit = max(300.0, threshold * 10.0);
-    while (index >= 0 && index < valid.length && checked < 200) {
-      if (valid[index] && Number.isFinite(deviation[index]) && deviation[index] <= limit) {
-        return index;
-      }
-      index += step;
-      checked++;
-    }
-    return null;
-  }
-
-  expectedDistance(block, input, left, right, medianSpeed, medianSpacing, sourcePrefix) {
-    if (left !== null && right !== null) {
-      if (this.blockSensorDistanceUsable(input, block, left, right)) {
-        return max(pointDistance(input[right]) - pointDistance(input[left]), 10.0);
-      }
-      const source = sourcePrefix[right] - sourcePrefix[left];
-      if (source >= 10.0) return source;
-      const seconds = secondsBetween(input[left].timeMs, input[right].timeMs);
-      if (seconds !== null && seconds > 0.0) return max(seconds * medianSpeed, 10.0);
-    }
-    const anchorCount = (left !== null ? 1 : 0) + (right !== null ? 1 : 0);
-    const pointCount = (block.end - block.start + 1) + anchorCount;
-    return max(pointCount * medianSpacing, 10.0);
-  }
-
-  blockSensorDistanceUsable(input, block, left, right) {
-    const startDistance = pointDistance(input[left]);
-    const endDistance = pointDistance(input[right]);
-    if (startDistance === null || endDistance === null) return false;
-    if (endDistance <= startDistance + 1.0) return false;
-    let previous = startDistance;
-    for (let index = block.start; index <= block.end; index++) {
-      const distance = pointDistance(input[index]);
-      if (distance === null) return false;
-      if (distance < startDistance || distance > endDistance || distance < previous) return false;
-      previous = distance;
-    }
-    return true;
-  }
-
-  oneSideSensorDistanceUsable(input, block, anchor, direction) {
-    const anchorDistance = pointDistance(input[anchor]);
-    if (anchorDistance === null) return false;
-    let previous = anchorDistance;
-    if (direction > 0) {
-      for (let index = block.start; index <= block.end; index++) {
-        const distance = pointDistance(input[index]);
-        if (distance === null) return false;
-        if (distance < previous) return false;
-        previous = distance;
-      }
-    } else {
-      for (let index = block.end; index >= block.start; index--) {
-        const distance = pointDistance(input[index]);
-        if (distance === null) return false;
-        if (distance > previous) return false;
-        previous = distance;
-      }
-    }
-    return true;
-  }
-
-  repairBetween(
-    block, left, right, expected, input, lat, lon, ele,
-    coordinateChanged, elevationFilled, threshold, sourcePrefix,
-    distance, progress
-  ) {
-    const distanceLeftS = distance ? distance.progressAt(sourcePrefix[left]) : null;
-    const distanceRightS = distance ? distance.progressAt(sourcePrefix[right]) : null;
-    if (distanceLeftS !== null && distanceRightS !== null) {
-      const path = this.reference.paths[0];
-      const leftProjection = this.reference.nearest(
-        lat[left], lon[left], max(100.0, threshold * 2.0)
-      );
-      const rightProjection = this.reference.nearest(
-        lat[right], lon[right], max(100.0, threshold * 2.0)
-      );
-      const snappedLeftS = leftProjection
-        ? this.snapProjectionToLap(path, distanceLeftS, leftProjection.s)
-        : distanceLeftS;
-      const snappedRightS = rightProjection
-        ? this.snapProjectionToLap(path, distanceRightS, rightProjection.s)
-        : distanceRightS;
-
-      // Prefer the real GPS anchors when they describe a plausible movement.
-      let actualSpan = leftProjection && rightProjection
-        ? rightProjection.s - leftProjection.s
-        : null;
-      if (actualSpan !== null && path.closed) {
-        actualSpan %= path.totalLength;
-        if (actualSpan > path.totalLength * 0.5) actualSpan -= path.totalLength;
-        else if (actualSpan < -path.totalLength * 0.5) actualSpan += path.totalLength;
-      }
-      const tolerance = max(150.0, expected * 0.75);
-      const useActual = actualSpan !== null && leftProjection !== null &&
-        abs(abs(actualSpan) - expected) <= tolerance;
-      const leftS = useActual ? leftProjection.s : snappedLeftS;
-      const span = useActual ? actualSpan : snappedRightS - snappedLeftS;
-      const plausible = abs(abs(span) - expected) <= tolerance;
-      if (plausible) {
-        const startTime = input[left].timeMs;
-        const endTime = input[right].timeMs;
-        const useDistance = this.blockSensorDistanceUsable(input, block, left, right);
-        const startDistance = pointDistance(input[left]);
-        const endDistance = pointDistance(input[right]);
-        for (let index = block.start; index <= block.end; index++) {
-          const fraction = this.fractionBetween(
-            index, left, right, input, startTime, endTime,
-            useDistance, startDistance, endDistance, sourcePrefix
-          );
-          const s = leftS + span * fraction;
-          const vertex = path.pointAt(s, path.closed);
-          applyVertex(index, vertex, lat, lon, ele, coordinateChanged, elevationFilled);
-        }
-        return true;
-      }
-    }
-
-    const progressPathIndex = progress.pathIndex[left];
-    const leftS = progress.s[left];
-    const rightS = progress.s[right];
-    if (progressPathIndex >= 0 &&
-        progressPathIndex === progress.pathIndex[right] &&
-        leftS !== null && rightS !== null) {
-      const span = rightS - leftS;
-      const ordered = progress.direction > 0 ? span >= -1.0 : span <= 1.0;
-      const plausible = abs(abs(span) - expected) <= max(150.0, expected * 0.75);
-      if (ordered && plausible) {
-        const path = this.reference.paths[progressPathIndex];
-        const startTime = input[left].timeMs;
-        const endTime = input[right].timeMs;
-        const useDistance = this.blockSensorDistanceUsable(input, block, left, right);
-        const startDistance = pointDistance(input[left]);
-        const endDistance = pointDistance(input[right]);
-        for (let index = block.start; index <= block.end; index++) {
-          const fraction = this.fractionBetween(
-            index, left, right, input, startTime, endTime,
-            useDistance, startDistance, endDistance, sourcePrefix
-          );
-          const s = leftS + span * fraction;
-          const vertex = path.pointAt(s, path.closed);
-          applyVertex(index, vertex, lat, lon, ele, coordinateChanged, elevationFilled);
-        }
-        return true;
-      }
-    }
-
-    const leftCandidates = this.reference.nearestCandidates(
-      lat[left], lon[left], max(100.0, threshold * 2.0), 8
-    );
-    const rightCandidates = this.reference.nearestCandidates(
-      lat[right], lon[right], max(100.0, threshold * 2.0), 8
-    );
-    if (leftCandidates.length === 0 || rightCandidates.length === 0) return false;
-
-    let best = null;
-    let bestScore = Number.POSITIVE_INFINITY;
-    for (const leftProjection of leftCandidates) {
-      for (const rightProjection of rightCandidates) {
-        if (leftProjection.pathIndex !== rightProjection.pathIndex) continue;
-        const path = this.reference.paths[leftProjection.pathIndex];
-        if (!path) continue;
-        for (const direction of [1, -1]) {
-          const baseLength = direction > 0
-            ? path.forwardLength(leftProjection.s, rightProjection.s)
-            : path.backwardLength(leftProjection.s, rightProjection.s);
-          if (baseLength === null || baseLength === undefined) continue;
-
-          const lengths = [baseLength];
-          // A closed reference lap can be traversed more than once.
-          if (path.closed) {
-            if (expected > path.totalLength * 0.45) lengths.push(baseLength + path.totalLength);
-            if (expected > path.totalLength * 1.45) lengths.push(baseLength + path.totalLength * 2.0);
-          }
-
-          for (const length of lengths) {
-            const score = abs(length - expected) / max(50.0, expected) +
-              0.01 * (leftProjection.distance + rightProjection.distance);
-            if (score < bestScore) {
-              bestScore = score;
-              best = {
-                pathIndex: leftProjection.pathIndex,
-                direction,
-                length,
-                start: leftProjection,
-                end: rightProjection
-              };
-            }
-          }
-        }
-      }
-    }
-
-    if (!best) return false;
-    if (best.length > expected * 2.5 + 300.0) return false;
-
-    const path = this.reference.paths[best.pathIndex];
-    const startTime = input[left].timeMs;
-    const endTime = input[right].timeMs;
-    const useDistance = this.blockSensorDistanceUsable(input, block, left, right);
-    const startDistance = pointDistance(input[left]);
-    const endDistance = pointDistance(input[right]);
-    for (let index = block.start; index <= block.end; index++) {
-      const fraction = this.fractionBetween(
-        index, left, right, input, startTime, endTime,
-        useDistance, startDistance, endDistance, sourcePrefix
-      );
-      const s = best.start.s + best.direction * best.length * fraction;
-      const vertex = path.pointAt(s, path.closed);
-      applyVertex(index, vertex, lat, lon, ele, coordinateChanged, elevationFilled);
-    }
-    return true;
-  }
-
-  repairOneSide(
-    block, anchor, direction, input, lat, lon, ele,
-    coordinateChanged, elevationFilled, medianSpeed, medianSpacing,
-    threshold, clampEdges, sourcePrefix, distanceAlignment,
-    progress, frozen
-  ) {
-    const edgeBlock = block.start === 0 || block.end === input.length - 1;
-    const searchRadius = edgeBlock
-      ? max(300.0, threshold * 10.0)
-      : max(100.0, threshold * 2.0);
-    const candidates = this.reference.nearestCandidates(
-      lat[anchor], lon[anchor], searchRadius, 50
-    );
-    if (candidates.length === 0) return false;
-
-    const distanceAnchorS = distanceAlignment
-      ? distanceAlignment.progressAt(sourcePrefix[anchor])
-      : null;
-    const firstPath = this.reference.paths[0];
-    // At the very start or end of an open reference the global distance
-    // alignment can be shifted and would invent positions before the route.
-    const useDistanceAlignment = distanceAnchorS !== null &&
-      !(edgeBlock && firstPath && !firstPath.closed);
-    const projection = useDistanceAlignment
-      ? this.chooseAnchorProjection(candidates, distanceAnchorS, firstPath)
-      : candidates.reduce((best, candidate) =>
-          best === null || candidate.distance < best.distance ? candidate : best, null);
-    if (!projection) return false;
-
-    const progressPathIndex = progress.pathIndex[anchor];
-    const progressAnchorS = progress.s[anchor];
-    const useProgress = !useDistanceAlignment &&
-      progressPathIndex >= 0 && progressAnchorS !== null;
-    const path = useDistanceAlignment
-      ? firstPath
-      : useProgress
-        ? this.reference.paths[progressPathIndex]
-        : this.reference.paths[projection.pathIndex];
-    if (!path) return false;
-    const anchorS = useProgress ? progressAnchorS : projection.s;
-    const moveSign = useProgress ? progress.direction * direction : direction;
-    const scale = useDistanceAlignment
-      ? distanceAlignment.scale
-      : useProgress
-        ? this.localProgressScale(progress, input, sourcePrefix, anchor, direction, path)
-        : 1.0;
-
-    const anchorTime = input[anchor].timeMs;
-    const anchorDistance = pointDistance(input[anchor]);
-    const useDistance = this.oneSideSensorDistanceUsable(input, block, anchor, direction);
-
-    // A leading or trailing GPS gap should begin/end at the activity's start
-    // line, not wherever the accumulated source distance happens to drift.
-    const edgeCandidateS = useDistanceAlignment && path.closed
-      ? (block.start === 0 && direction < 0
-          ? 0.0
-          : block.end === input.length - 1 && direction > 0
-            ? path.totalLength
-            : null)
-      : null;
-    // Never pull an edge block backwards just to hit the seam.
-    const edgeTargetS = edgeCandidateS !== null &&
-      (edgeCandidateS - anchorS) * direction > 0.0
-      ? edgeCandidateS
-      : null;
-    const edgeEndIndex = edgeTargetS === null
-      ? -1
-      : block.start === 0 && direction < 0
-        ? block.start
-        : block.end;
-    const edgeSourceSpan = edgeEndIndex >= 0
-      ? abs(sourcePrefix[edgeEndIndex] - sourcePrefix[anchor])
-      : 0.0;
-    const edgeTolerance = 1.0;
-    let repairedAny = false;
-
-    for (let index = block.start; index <= block.end; index++) {
-      let distance;
-      if (useDistance && anchorDistance !== null) {
-        distance = abs(anchorDistance - pointDistance(input[index]));
-      } else {
-        const source = abs(sourcePrefix[index] - sourcePrefix[anchor]);
-        if (source > 0.0) {
-          distance = source;
-        } else if (direction > 0) {
-          const seconds = secondsBetween(anchorTime, input[index].timeMs);
-          distance = seconds !== null && seconds > 0
-            ? seconds * medianSpeed
-            : (index - anchor) * medianSpacing;
-        } else {
-          const seconds = secondsBetween(input[index].timeMs, anchorTime);
-          distance = seconds !== null && seconds > 0
-            ? seconds * medianSpeed
-            : (anchor - index) * medianSpacing;
-        }
-      }
-
-      let targetS;
-      if (edgeTargetS !== null && edgeSourceSpan > 1.0) {
-        const fraction = clamp(
-          abs(sourcePrefix[index] - sourcePrefix[anchor]) / edgeSourceSpan, 0.0, 1.0
-        );
-        targetS = anchorS + (edgeTargetS - anchorS) * fraction;
-      } else if (useDistanceAlignment) {
-        const ownS = distanceAlignment.progressAt(sourcePrefix[index]);
-        targetS = abs(ownS - anchorS) < 0.5 && distance > 1.0
-          ? anchorS + direction * distance * scale
-          : ownS;
-      } else {
-        targetS = anchorS + moveSign * distance * scale;
-      }
-
-      if (!useDistanceAlignment && useProgress) {
-        const ownS = progress.s[index];
-        const ownPathIndex = progress.pathIndex[index];
-        const followsDirection = ownS !== null &&
-          (moveSign > 0 ? ownS >= anchorS - 1.0 : ownS <= anchorS + 1.0);
-        // A frozen run repeats one coordinate while the recorder still reports
-        // movement, so spread it with travelled distance instead.
-        const ownProjectionUsable = ownS !== null &&
-          ownPathIndex === progressPathIndex &&
-          !frozen[index] &&
-          followsDirection &&
-          abs(ownS - anchorS) <= distance * 4.5 + 300.0;
-        if (ownProjectionUsable) targetS = ownS;
-      }
-
-      // Do not invent coordinates far beyond an open reference.
-      if (!path.closed) {
-        if (targetS < 0.0) {
-          if (block.start === 0 && (clampEdges || targetS >= -edgeTolerance)) targetS = 0.0;
-          else continue;
-        } else if (targetS > path.totalLength) {
-          if (block.end === input.length - 1 &&
-              (clampEdges || targetS <= path.totalLength + edgeTolerance)) {
-            targetS = path.totalLength;
-          } else {
-            continue;
-          }
-        }
-      }
-
-      const vertex = path.pointAt(targetS, path.closed);
-      applyVertex(index, vertex, lat, lon, ele, coordinateChanged, elevationFilled);
-      repairedAny = true;
-    }
-    return repairedAny;
-  }
-
-  /**
-   * Estimates how many metres of reference progress correspond to one metre
-   * of source distance close to the anchor.
-   */
-  localProgressScale(progress, input, sourcePrefix, anchor, direction, path) {
-    const anchorS = progress.s[anchor];
-    if (anchorS === null) return progress.scale;
-    const anchorPathIndex = progress.pathIndex[anchor];
-    const step = -direction;
-    let index = anchor + step;
-    let checked = 0;
-    while (index >= 0 && index < input.length && checked < 20) {
-      const s = progress.s[index];
-      if (s !== null && progress.pathIndex[index] === anchorPathIndex) {
-        const source = abs(sourcePrefix[anchor] - sourcePrefix[index]);
-        let span = abs(anchorS - s);
-        if (path.closed) {
-          span %= path.totalLength;
-          if (span > path.totalLength * 0.5) span = path.totalLength - span;
-        }
-        if (source >= 5.0 && span >= 1.0) {
-          return clamp(span / source, 0.25, 4.0);
-        }
-      }
-      index += step;
-      checked++;
-    }
-    return progress.scale;
-  }
-
-  repairWithoutAnchors(
-    block, input, lat, lon, ele, coordinateChanged, elevationFilled, threshold
-  ) {
-    let repairedAny = false;
-    for (let index = block.start; index <= block.end; index++) {
-      const projection = validCoordinate(lat[index], lon[index])
-        ? this.reference.nearest(lat[index], lon[index], max(500.0, threshold * 5.0))
-        : null;
-      if (projection) {
-        applyVertex(
-          index,
-          { lat: projection.lat, lon: projection.lon, ele: projection.ele },
-          lat, lon, ele, coordinateChanged, elevationFilled
-        );
-        repairedAny = true;
-      }
-    }
-
-    // Fill points with no coordinates between two repaired neighbours in a
-    // straight line. This is only a last-resort fallback.
-    let index = block.start;
-    while (index <= block.end) {
-      if (validCoordinate(lat[index], lon[index])) {
-        index++;
-        continue;
-      }
-      let end = index;
-      while (end <= block.end && !validCoordinate(lat[end], lon[end])) end++;
-      const before = index - 1 >= 0 && validCoordinate(lat[index - 1], lon[index - 1])
-        ? index - 1
-        : null;
-      const after = end <= block.end && validCoordinate(lat[end], lon[end]) ? end : null;
-      if (before !== null && after !== null) {
-        for (let k = index; k < end; k++) {
-          const fraction = (k - before) / (after - before);
-          lat[k] = lat[before] + (lat[after] - lat[before]) * fraction;
-          lon[k] = lon[before] + (lon[after] - lon[before]) * fraction;
-          coordinateChanged[k] = true;
-          repairedAny = true;
-        }
-      }
-      index = end;
-    }
-    return repairedAny;
-  }
-
-  fractionBetween(
-    index, left, right, input, startTime, endTime,
-    useDistance, startDistance, endDistance, sourcePrefix
-  ) {
-    const pointDistanceValue = pointDistance(input[index]);
-    if (useDistance && startDistance !== null && endDistance !== null &&
-        pointDistanceValue !== null) {
-      const total = endDistance - startDistance;
-      const current = pointDistanceValue - startDistance;
-      if (total > 0.0) return clamp(current / total, 0.0, 1.0);
-    }
-    const sourceTotal = sourcePrefix[right] - sourcePrefix[left];
-    if (sourceTotal >= 10.0) {
-      return clamp((sourcePrefix[index] - sourcePrefix[left]) / sourceTotal, 0.0, 1.0);
-    }
-    if (startTime !== null && endTime !== null && input[index].timeMs !== null) {
-      const total = (endTime - startTime) / 1000.0;
-      const current = (input[index].timeMs - startTime) / 1000.0;
-      if (total > 0.0) return clamp(current / total, 0.0, 1.0);
-    }
-    return clamp((index - left) / (right - left), 0.0, 1.0);
-  }
-
-  /**
-   * Reverts repaired points while they create an interval faster than
-   * [maxSpeed]. Only points whose coordinates were changed are candidates;
-   * a correct original point is never moved. When a long GPS gap is filled
-   * at one spot, this peels the block back from both ends until the chord
-   * across the gap is the only connection left, which is a recording gap
-   * rather than a false sprint.
-   */
-  revertImplausibleSpeeds(input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted, maxSpeed, deviation = null, threshold = null, protectedFlags = null) {
-    if (!finite(maxSpeed) || maxSpeed <= 0.0 || input.length < 2) return 0;
-    let validIndices = [];
-    for (let index = 0; index < input.length; index++) {
-      if (validCoordinate(lat[index], lon[index])) validIndices.push(index);
-    }
-
-    let reverted = 0;
-    let cursor = 1;
-    while (cursor < validIndices.length) {
-      const first = validIndices[cursor - 1];
-      const second = validIndices[cursor];
-      const seconds = secondsBetween(input[first].timeMs, input[second].timeMs);
-      const distance = seconds !== null && seconds > 0.0
-        ? Geo.distanceMeters(lat[first], lon[first], lat[second], lon[second])
-        : null;
-      const outputSpeed = distance !== null && seconds !== null ? distance / seconds : null;
-      // If the original interval was already this fast, the repair is not the
-      // cause. Keep it when it made the recording no worse.
-      let originalSpeed = null;
-      if (validCoordinate(input[first].lat, input[first].lon) &&
-          validCoordinate(input[second].lat, input[second].lon)) {
-        const originalSeconds = secondsBetween(input[first].timeMs, input[second].timeMs);
-        if (originalSeconds !== null && originalSeconds > 0.0) {
-          originalSpeed = Geo.distanceMeters(
-            input[first].lat, input[first].lon,
-            input[second].lat, input[second].lon
-          ) / originalSeconds;
-        }
-      }
-      const worseThanOriginal = outputSpeed !== null &&
-        (originalSpeed === null || outputSpeed > originalSpeed + 0.5);
-      const tooFast = outputSpeed !== null && outputSpeed > maxSpeed && worseThanOriginal;
-      if (!tooFast) {
-        cursor++;
-        continue;
-      }
-
-      let revertedAny = false;
-      const secondFar = deviation && threshold !== null && deviation[second] > threshold;
-      const firstFar = deviation && threshold !== null && deviation[first] > threshold;
-      if (coordinateChanged[second] && !secondFar &&
-          !(protectedFlags && protectedFlags[second])) {
-        this.revertPoint(second, input, lat, lon, ele, coordinateChanged, elevationFilled);
-        speedReverted[second] = true;
-        reverted++;
-        revertedAny = true;
-      }
-      if (coordinateChanged[first] && !firstFar &&
-          !(protectedFlags && protectedFlags[first])) {
-        this.revertPoint(first, input, lat, lon, ele, coordinateChanged, elevationFilled);
-        speedReverted[first] = true;
-        reverted++;
-        revertedAny = true;
-      }
-      if (!revertedAny) {
-        // Both ends are original data. The recording itself is fast here,
-        // and the repair must not touch it.
-        cursor++;
-        continue;
-      }
-
-      validIndices = [];
-      for (let index = 0; index < input.length; index++) {
-        if (validCoordinate(lat[index], lon[index])) validIndices.push(index);
-      }
-      // Only the intervals next to the reverted points changed. Restart
-      // there instead of rescanning the whole track after every point.
-      cursor = max(1, cursor - 1);
-    }
-    return reverted;
-  }
-
-  smoothRemainingJumps(input, lat, lon, coordinateChanged, maxSpeed, reference) {
-    if (!finite(maxSpeed) || maxSpeed <= 0.0 || input.length < 2) return;
-    const speedBetween = (a, b) => {
-      const sec = secondsBetween(input[a].timeMs, input[b].timeMs);
-      if (sec === null || sec <= 0.0) return null;
-      return Geo.distanceMeters(lat[a], lon[a], lat[b], lon[b]) / sec;
-    };
-    for (let pass = 0; pass < 5; pass++) {
-      let changed = false;
-      const valid = [];
-      for (let i = 0; i < input.length; i++) {
-        if (validCoordinate(lat[i], lon[i])) valid.push(i);
-      }
-      for (let k = 1; k < valid.length; k++) {
-        const a = valid[k - 1];
-        const b = valid[k];
-        const sp = speedBetween(a, b);
-        if (sp === null || sp <= maxSpeed) continue;
-        const prev = k >= 2 ? valid[k - 2] : null;
-        const next = k + 1 < valid.length ? valid[k + 1] : null;
-        const prevOk = prev != null ? ((speedBetween(prev, a) ?? 0) <= maxSpeed) : true;
-        const nextOk = next != null ? ((speedBetween(b, next) ?? 0) <= maxSpeed) : true;
-        const moveB = !(prevOk && !nextOk);
-        const target = moveB ? b : a;
-        const left = moveB ? a : prev;
-        const right = moveB ? next : b;
-        if (left == null || right == null || left === right) continue;
-        const ta = input[left].timeMs, tt = input[target].timeMs, tc = input[right].timeMs;
-        if (!Number.isFinite(ta) || !Number.isFinite(tt) || !Number.isFinite(tc) || tc === ta) continue;
-        let t = (tt - ta) / (tc - ta);
-        if (t < 0) t = 0; if (t > 1) t = 1;
-        const iLat = lat[left] + t * (lat[right] - lat[left]);
-        const iLon = lon[left] + t * (lon[right] - lon[left]);
-        let placed = false;
-        if (reference && typeof reference.nearestCandidates === 'function') {
-          const candidates = reference.nearestCandidates(iLat, iLon, 80, 1);
-          if (candidates.length > 0) {
-            const cand = candidates[0];
-            const secL = secondsBetween(input[left].timeMs, input[target].timeMs);
-            const secR = secondsBetween(input[target].timeMs, input[right].timeMs);
-            const okL = secL == null || secL <= 0 || (Geo.distanceMeters(lat[left], lon[left], cand.lat, cand.lon) / secL) <= maxSpeed;
-            const okR = secR == null || secR <= 0 || (Geo.distanceMeters(cand.lat, cand.lon, lat[right], lon[right]) / secR) <= maxSpeed;
-            if (okL && okR) {
-              lat[target] = cand.lat; lon[target] = cand.lon; coordinateChanged[target] = true; placed = true;
-            }
-          }
-        }
-        if (!placed) {
-          lat[target] = iLat; lon[target] = iLon; coordinateChanged[target] = true;
-        }
-        changed = true;
-      }
-      if (!changed) break;
-    }
-  }
-
-  revertCollapsedGapBlocks(input, lat, lon, ele, coordinateChanged, elevationFilled, speedReverted) {
-    const n = input.length;
-    const average = SpeedLimit.averageMetersPerSecond(input);
-    let index = 0;
-    while (index < n) {
-      if (validCoordinate(input[index].lat, input[index].lon) ||
-          !validCoordinate(lat[index], lon[index])) {
-        index++;
-        continue;
-      }
-      let end = index;
-      while (end + 1 < n &&
-          !validCoordinate(input[end + 1].lat, input[end + 1].lon) &&
-          validCoordinate(lat[end + 1], lon[end + 1])) {
-        end++;
-      }
-      const count = end - index + 1;
-      const blockSeconds = secondsBetween(input[index].timeMs, input[end].timeMs) || 0.0;
-      if (count >= 4 && blockSeconds >= 15.0) {
-        const blockDisplacement = Geo.distanceMeters(lat[index], lon[index], lat[end], lon[end]);
-        const expected = average * blockSeconds;
-        if (blockDisplacement < expected * COLLAPSED_FILL_RATIO) {
-          for (let i = index; i <= end; i++) {
-            lat[i] = null;
-            lon[i] = null;
-            coordinateChanged[i] = false;
-            elevationFilled[i] = false;
-            speedReverted[i] = true;
-          }
-        }
-      }
-      index = end + 1;
-    }
-  }
-
-  revertPoint(index, input, lat, lon, ele, coordinateChanged, elevationFilled) {
-    lat[index] = input[index].lat;
-    lon[index] = input[index].lon;
-    ele[index] = input[index].ele;
-    coordinateChanged[index] = false;
-    elevationFilled[index] = false;
   }
 }
 
 /**
- * Port of TrackFixer.fix(). The no-GPS case is handled here as in FixEngine
- * so callers get the reconstructed route without needing a second export.
+ * Public entry point.  The no-GPS case is reconstructed from the reference by
+ * distance (the same one-pass mapping as follow-reference mode).
  */
 export function fixTrack(input, reference, settings = {}) {
   const resolved = {

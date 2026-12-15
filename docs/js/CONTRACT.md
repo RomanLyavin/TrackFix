@@ -99,11 +99,35 @@ FixSettings = {
 FixResult = {
   lat: (number|null)[], lon: (number|null)[], ele: (number|null)[],
   coordinateChanged: boolean[], elevationFilled: boolean[],
-  stats: FixStats, warnings: string[]
+  stats: FixStats, warnings: string[], inserted: InsertedPoint[]
 };
 ```
 
-Port `app/src/main/java/com/trackfix/app/core/TrackFixer.kt` exactly, including 1.7.9 fixes (`MAX_REPAIRED_FAR_RUN_POINTS`, frozen filtering, wider edge anchor). After a normal-mode repair, changed points that create an interval faster than the workout limit are reverted to the source coordinates: a missing GPS block stays a gap instead of becoming a false "rounded lap" with 200–340 km/h boundary jumps. Correct original points are never moved, and follow-reference mode is not throttled because it deliberately maps the recording onto the reference.
+Web 1.9.0 implements the reference-priority algorithm described in the
+project specification (not a line-by-line port of the old Kotlin code):
+
+- the reference is a continuous polyline; closed references get a straight
+  closing segment between the last and first vertex; sampling is linear at the
+  source cadence;
+- `followReference: true` ("полностью из эталона") scales the source
+  cumulative distance to exactly one reference pass (`L / totalD`) and places
+  every source point on the reference. If any interval would exceed 45 km/h
+  (running) or 100 km/h (cycling), it switches to uniform average speed by
+  recording time (stationary intervals excluded);
+- `followReference: false` keeps points whose distance to the reference sample
+  at the tracked progress is within `maxDeviationMeters`, replaces only
+  deviating coordinates (and missing GPS), and handles repeated laps/branches
+  with local-window progress tracking (forward or backward direction). A
+  nominal one-pass fallback is used for recordings longer than 1.2× an open
+  reference or when GPS support is weak;
+- long intervals (≥ 15 s and ≥ 30 m along the reference) receive intermediate
+  points along the reference at up to one point per second (no invented sensor
+  data); `inserted` carries `{ afterIndex, lat, lon, ele, timeMs, segmentIndex }`;
+- after coordinates are built, fast intervals above the activity limit are
+  spread over slower neighbours by re-laying the points inside a time window
+  along the reference;
+- point count/order/time/sensors/existing elevation of original points are
+  preserved; `applyFixes` expands `inserted` entries.
 
 ## `core/speed-limit.js`
 
@@ -116,7 +140,10 @@ export const SpeedLimit = {
 };
 ```
 
-Port `app/src/main/java/com/trackfix/app/core/SpeedLimit.kt`. The limit is the moving average speed times 3 for running/walking and times 5 for cycling, clamped to `[6, 45] m/s`. Activity type comes from FIT/GPX; when it is unknown, a median speed of 15 km/h or more selects cycling. Stationary intervals and single absurd jumps are ignored when computing the average, so pauses and one bad point do not distort the limit.
+`maxMetersPerSecond` returns the fixed activity limits used by the
+reference-priority algorithm and the quality report: 45 km/h for
+running/walking and 100 km/h for cycling. Activity type comes from FIT/GPX;
+when unknown, a median speed of 15 km/h or more selects cycling.
 
 ## `core/quality.js`
 
@@ -125,7 +152,7 @@ export function analyze(points, segmentIndices = null, activityType = null,
                         speedLimitMetersPerSecond = null): TrackQualityReport;
 ```
 
-Port `app/src/main/java/com/trackfix/app/core/TrackQuality.kt`. Categories are exclusive: `noGps`, `spikes`, `pauses`, `gaps`, in that order. Each category is `{ runs, meters, seconds, isClean }`; the report also exposes `totalRuns`, `totalMeters`, `totalSeconds`, `isClean` and `maxSpeedRatio` (max interval speed / whole-track average speed, ratio). When a shared `speedLimitMetersPerSecond` is passed, before and after use the same rule.
+Port of the quality report structure from `TrackQuality.kt`. Categories are exclusive: `noGps`, `spikes`, `pauses`, `gaps`, in that order. Each category is `{ runs, meters, seconds, isClean }`; the report also exposes `totalRuns`, `totalMeters`, `totalSeconds`, `isClean` and `maxSpeedRatio` (max interval speed / whole-track average speed, ratio). When a shared `speedLimitMetersPerSecond` is passed, before and after use the same rule (in web 1.9.0: 45 km/h run / 100 km/h cycling).
 
 ## `core/fixengine.js`
 
@@ -141,7 +168,7 @@ ProcessResult = {
 };
 ```
 
-`parseTrack` dispatches by extension (`fit`) or file signature. `process` preserves the source type and writes GPX. With `detectPauses` it drops pause points before fixing and from the output, and reports `stats.pausePointsExcluded` and `stats.pauseSecondsExcluded`. It computes one workout speed limit from the original recording and uses it both for the repair guard and for both quality reports; a repaired track that lost half of its fixes must not be judged by a lower limit than its source. If any coordinate changed, `process` calls `removeDistanceExtensions` before serializing.
+`parseTrack` dispatches by extension (`fit`) or file signature. `process` preserves the source type and writes GPX. With `detectPauses` it drops pause points before fixing and from the output, and reports `stats.pausePointsExcluded` and `stats.pauseSecondsExcluded`. It computes the activity speed limit (45 km/h run / 100 km/h cycling) from the original recording and uses it both for the repair/smoothing rule and for both quality reports. If any coordinate changed, `process` calls `removeDistanceExtensions` before serializing; `inserted` points from the fix result are expanded into the GPX.
 
 ## `core/pause.js`
 
