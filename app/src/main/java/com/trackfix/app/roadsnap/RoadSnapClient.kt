@@ -57,6 +57,13 @@ class RoadSnapException(
 
 data class RoadSnapHttpResponse(val status: Int, val body: String)
 
+data class RoadSnapAttempt(
+    val attempt: Int,
+    val maxAttempts: Int,
+    val retrying: Boolean = false,
+    val previousErrorCode: String? = null
+)
+
 interface RoadSnapTransport {
     fun post(url: String, body: ByteArray, headers: Map<String, String>): RoadSnapHttpResponse
 }
@@ -77,7 +84,9 @@ object RoadSnapClient {
     const val MAX_BODY_BYTES = 2 * 1024 * 1024
     const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
     const val CONNECT_TIMEOUT_MS = 15_000
-    const val READ_TIMEOUT_MS = 90_000
+    const val READ_TIMEOUT_MS = 45_000
+    const val DEFAULT_MAX_ATTEMPTS = 3
+    const val DEFAULT_RETRY_DELAY_MS = 1_500L
 
     private const val USER_AGENT = "TrackFix-Android/1.10.0 (road-snap)"
 
@@ -338,6 +347,10 @@ object RoadSnapClient {
     /**
      * Simplify and send the track to the road-snap endpoint, then parse the
      * returned road geometry. [transport] is injectable for unit tests.
+     *
+     * Transient network/timeout/5xx failures are retried automatically (the
+     * server and CDN occasionally drop a request); validation errors and
+     * no-match answers are returned immediately.
      */
     fun snap(
         endpoint: String,
@@ -346,7 +359,10 @@ object RoadSnapClient {
         activityType: String? = null,
         simplifyToleranceMeters: Double = DEFAULT_SIMPLIFY_TOLERANCE_METERS,
         maxTracePoints: Int = DEFAULT_MAX_TRACE_POINTS,
-        transport: RoadSnapTransport? = null
+        transport: RoadSnapTransport? = null,
+        maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
+        retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS,
+        onAttempt: ((RoadSnapAttempt) -> Unit)? = null
     ): RoadSnapResponse {
         if (points.isEmpty()) {
             throw RoadSnapException("invalid_input", "Track has no points.")
@@ -355,11 +371,11 @@ object RoadSnapClient {
             throw RoadSnapException("not_enough_points", "Track has fewer than 2 valid GPS points.")
         }
         val trimmedEndpoint = endpoint.trim()
-        if (transport == null && !trimmedEndpoint.startsWith("https://")) {
-            throw RoadSnapException("bad_request", "Road snapping endpoint must use HTTPS.")
-        }
         if (trimmedEndpoint.isEmpty()) {
             throw RoadSnapException("bad_request", "Road snapping endpoint is empty.")
+        }
+        if (transport == null && !trimmedEndpoint.startsWith("https://")) {
+            throw RoadSnapException("bad_request", "Road snapping endpoint must use HTTPS.")
         }
         val bodyText = buildRequestBody(
             points, profile, activityType, simplifyToleranceMeters, maxTracePoints
@@ -369,23 +385,54 @@ object RoadSnapClient {
             throw RoadSnapException("invalid_input", "Track is too large to send.")
         }
         val transportImpl = transport ?: HttpUrlTransport
-        val response = try {
-            transportImpl.post(trimmedEndpoint, body, emptyMap())
-        } catch (e: RoadSnapException) {
-            throw e
-        } catch (e: SocketTimeoutException) {
-            throw RoadSnapException("timeout", "Road service timed out.")
-        } catch (e: IOException) {
-            throw RoadSnapException(
-                "network",
-                "Could not reach road service: ${e.message ?: "network error"}"
+        val attempts = maxAttempts.coerceAtLeast(1)
+        var attempt = 1
+        var previousErrorCode: String? = null
+        while (true) {
+            onAttempt?.invoke(
+                RoadSnapAttempt(
+                    attempt = attempt,
+                    maxAttempts = attempts,
+                    retrying = attempt > 1,
+                    previousErrorCode = previousErrorCode
+                )
             )
-        } catch (e: Exception) {
-            throw RoadSnapException("bad_request", e.message ?: "Road service request failed.")
+            val error: RoadSnapException = try {
+                val response = transportImpl.post(trimmedEndpoint, body, emptyMap())
+                if (response.status in 200..299) {
+                    return parseResponse(response.body)
+                }
+                parseHttpError(response.status, response.body)
+            } catch (e: RoadSnapException) {
+                e
+            } catch (e: SocketTimeoutException) {
+                RoadSnapException("timeout", "Road service timed out.")
+            } catch (e: IOException) {
+                RoadSnapException(
+                    "network",
+                    "Could not reach road service: ${e.message ?: "network error"}"
+                )
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw RoadSnapException("network", "Road service request was cancelled.")
+            } catch (e: Exception) {
+                RoadSnapException("bad_request", e.message ?: "Road service request failed.")
+            }
+            if (!isRetryable(error.code) || attempt >= attempts) throw error
+            previousErrorCode = error.code
+            val delay = retryDelayMs.coerceAtLeast(0L) * attempt
+            if (delay > 0L) {
+                try {
+                    Thread.sleep(delay)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw RoadSnapException("network", "Road service request was cancelled.")
+                }
+            }
+            attempt++
         }
-        if (response.status !in 200..299) {
-            throw parseHttpError(response.status, response.body)
-        }
-        return parseResponse(response.body)
     }
+
+    private fun isRetryable(code: String): Boolean =
+        code == "timeout" || code == "network" || code == "server_error"
 }

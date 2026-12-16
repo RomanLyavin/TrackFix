@@ -6,6 +6,9 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
@@ -54,6 +57,7 @@ import com.trackfix.app.core.TrackInfo
 import com.trackfix.app.core.TrackPreview
 import com.trackfix.app.core.TrackPreviewBuilder
 import com.trackfix.app.core.TrackQualityReport
+import com.trackfix.app.roadsnap.RoadSnapClient
 import com.trackfix.app.roadsnap.RoadSnapException
 import com.trackfix.app.roadsnap.RoadSnapSummary
 import com.trackfix.app.bugreport.BugReportClient
@@ -126,6 +130,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var roadSnapPreferences: SharedPreferences
     private var themeChoice: ThemeChoice = ThemeChoice.FOLLOW_SYSTEM
     private val roadSnapProfiles = arrayOf("auto", "pedestrian", "bicycle")
+    private val progressHandler = Handler(Looper.getMainLooper())
+    private var progressStartedAt = 0L
+    private val progressTicker = object : Runnable {
+        override fun run() {
+            if (!processing) return
+            updateProgressElapsed()
+            progressHandler.postDelayed(this, 1000L)
+        }
+    }
 
     private val mergeTimeFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.forLanguageTag("ru-RU"))
@@ -167,6 +180,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMerge: MaterialButton
     private lateinit var progressRow: LinearLayout
     private lateinit var tvProgressText: TextView
+    private lateinit var tvProgressElapsed: TextView
+    private lateinit var tvProgressHint: TextView
     private lateinit var resultCard: MaterialCardView
     private lateinit var tvResultSummary: TextView
     private lateinit var tvWarning: TextView
@@ -265,6 +280,8 @@ class MainActivity : AppCompatActivity() {
         btnMerge = findViewById(R.id.btnMerge)
         progressRow = findViewById(R.id.progressRow)
         tvProgressText = findViewById(R.id.tvProgressText)
+        tvProgressElapsed = findViewById(R.id.tvProgressElapsed)
+        tvProgressHint = findViewById(R.id.tvProgressHint)
         resultCard = findViewById(R.id.resultCard)
         tvResultSummary = findViewById(R.id.tvResultSummary)
         tvWarning = findViewById(R.id.tvWarning)
@@ -423,6 +440,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        progressHandler.removeCallbacks(progressTicker)
         dismissUpdateDialog()
         updateExecutor.shutdownNow()
         photoShareController.destroy()
@@ -807,8 +825,7 @@ class MainActivity : AppCompatActivity() {
         resultCard.visibility = View.GONE
         resultPreviewRow.visibility = View.GONE
         tvWarning.visibility = View.GONE
-        setProcessing(true)
-        if (snapEnabled) tvProgressText.setText(R.string.road_snap_processing)
+        setProcessing(true, snapEnabled)
 
         val settings = FixSettings(
             maxDeviationMeters = sliderDeviation.value.toDouble(),
@@ -830,7 +847,25 @@ class MainActivity : AppCompatActivity() {
                         originalBytes = originalBytes,
                         originalName = original.name,
                         settings = settings,
-                        endpoint = endpoint
+                        endpoint = endpoint,
+                        onAttempt = { attempt ->
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed || !processing) return@runOnUiThread
+                                tvProgressText.text = if (attempt.retrying) {
+                                    getString(
+                                        R.string.road_snap_progress_retry,
+                                        attempt.attempt,
+                                        attempt.maxAttempts
+                                    )
+                                } else {
+                                    getString(
+                                        R.string.road_snap_progress_attempt,
+                                        attempt.attempt,
+                                        attempt.maxAttempts
+                                    )
+                                }
+                            }
+                        }
                     )
                     roadSnapSummary = snapResult.snap
                     roadSnapWarnings = snapResult.warnings
@@ -910,15 +945,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setProcessing(value: Boolean) {
+    private fun setProcessing(value: Boolean, roadSnap: Boolean = false) {
         processing = value
+        progressHandler.removeCallbacks(progressTicker)
         progressRow.visibility = if (value) View.VISIBLE else View.GONE
-        tvProgressText.setText(R.string.processing)
         if (value) {
+            progressStartedAt = SystemClock.elapsedRealtime()
+            tvProgressText.text = if (roadSnap) {
+                getString(
+                    R.string.road_snap_progress_attempt,
+                    1,
+                    RoadSnapClient.DEFAULT_MAX_ATTEMPTS
+                )
+            } else {
+                getString(R.string.processing)
+            }
+            tvProgressHint.visibility = if (roadSnap) View.VISIBLE else View.GONE
+            tvProgressElapsed.visibility = View.VISIBLE
+            updateProgressElapsed()
+            progressHandler.postDelayed(progressTicker, 1000L)
             btnFix.setText(R.string.processing)
             btnMerge.setText(R.string.processing)
+        } else {
+            tvProgressText.setText(R.string.processing)
+            tvProgressElapsed.visibility = View.GONE
+            tvProgressHint.visibility = View.GONE
         }
         updateActionButtons()
+    }
+
+    private fun updateProgressElapsed() {
+        if (!processing) return
+        val elapsed = ((SystemClock.elapsedRealtime() - progressStartedAt) / 1000L).coerceAtLeast(0L)
+        tvProgressElapsed.text = getString(R.string.road_snap_progress_elapsed, elapsed)
     }
 
     private fun showResult(

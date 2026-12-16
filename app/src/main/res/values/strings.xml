@@ -36,6 +36,10 @@
     <string name="road_snap_consent_message">Упрощённые координаты трека будут отправлены на сервер TrackFix (хостинг Vercel) и в сервис картографирования Valhalla (FOSSGIS, Германия) для сопоставления с дорогами OpenStreetMap. Сервисы могут сохранять запросы в технических логах. Время, пульс, каденс, мощность и высота остаются на устройстве.\n\nПродолжить?</string>
     <string name="road_snap_continue">Продолжить</string>
     <string name="road_snap_processing">Привязка к дорогам…</string>
+    <string name="road_snap_progress_attempt">Привязка к дорогам: попытка %1$d из %2$d…</string>
+    <string name="road_snap_progress_retry">Сервер не ответил, повторяем: попытка %1$d из %2$d…</string>
+    <string name="road_snap_progress_elapsed">Прошло: %1$d с</string>
+    <string name="road_snap_progress_hint">Отправка трека на сервер и сопоставление с дорогами OpenStreetMap. Это может занять до 1–2 минут — не закрывайте приложение.</string>
     <string name="road_snap_reference_optional">Эталонный маршрут (необязательно)</string>
     <string name="road_snap_reference_not_needed">Не нужен при привязке к OSM</string>
     <string name="fix_button">Исправить маршрут</string>
@@ -223,7 +227,7 @@
     <string name="summary_road_snap_after">Отклонение после: среднее %1$s / макс. %2$s</string>
     <string name="error_generic">Ошибка: %1$s</string>
     <string name="road_snap_error_network">Не удалось связаться с сервером привязки к дорогам. Проверьте подключение к интернету.</string>
-    <string name="road_snap_error_timeout">Сервер привязки к дорогам не ответил вовремя. Попробуйте позже.</string>
+    <string name="road_snap_error_timeout">Сервер привязки к дорогам не ответил после нескольких попыток. Проверьте подключение к интернету и попробуйте позже.</string>
     <string name="road_snap_error_rate_limited">Сервер привязки к дорогам временно ограничил частоту запросов. Попробуйте через минуту.</string>
     <string name="road_snap_error_server">Сервер привязки к дорогам временно недоступен. Попробуйте позже.</string>
     <string name="road_snap_error_bad_request">Сервер привязки к дорогам отклонил запрос.</string>

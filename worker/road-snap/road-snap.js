@@ -16,7 +16,7 @@ export const ROAD_SNAP_DEFAULTS = {
   valhallaUrl: 'https://valhalla1.openstreetmap.de/trace_attributes',
   // OSRM FOSSGIS is only a fallback for a faulty chunk of <=10 points.
   fallbackOsrmUrl: 'https://routing.openstreetmap.de/routed-foot/match/v1/driving',
-  timeoutMs: 12000,
+  timeoutMs: 10000,
   maxAttempts: 2,
   maxShapePoints: 200,
   chunkOverlap: 5,
@@ -468,8 +468,9 @@ async function requestChunk(ctx, indices) {
     }
   }
   // Service-wide failures are not caused by chunk size: splitting the trace or
-  // falling back to OSRM would just repeat the same failure many times.
-  if (lastError && (lastError.code === 'network' || lastError.code === 'rate_limited')) {
+  // falling back to OSRM would just repeat the same failure many times and can
+  // keep a request hanging for minutes (Android clients then time out).
+  if (lastError && ['network', 'rate_limited', 'timeout'].includes(lastError.code)) {
     throw lastError;
   }
   return { matched: new Map(), shape: null, error: lastError };

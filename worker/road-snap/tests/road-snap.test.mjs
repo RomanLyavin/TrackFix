@@ -205,6 +205,32 @@ test('snapGeometry resolves profile auto from activityType', async () => {
   });
 });
 
+test('snapGeometry fails fast on timeout without splitting chunks', async () => {
+  const points = zigzagPoints(60);
+  let calls = 0;
+  await withMockFetch((url, init) => {
+    calls++;
+    return new Promise((resolve, reject) => {
+      const signal = init && init.signal;
+      const fail = () => {
+        const error = new Error('aborted');
+        error.name = 'AbortError';
+        reject(error);
+      };
+      if (signal) {
+        if (signal.aborted) fail();
+        else signal.addEventListener('abort', fail, { once: true });
+      }
+    });
+  }, async () => {
+    await assert.rejects(
+      () => snapGeometry(points, { minRequestIntervalMs: 0, timeoutMs: 50 }),
+      (error) => error instanceof RoadSnapError && error.code === 'timeout'
+    );
+    assert.equal(calls, 2, 'one retry, no chunk splitting');
+  });
+});
+
 test('snapGeometry fails fast on network errors without splitting chunks', async () => {
   const points = zigzagPoints(60);
   let calls = 0;

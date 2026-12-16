@@ -75,6 +75,9 @@ a new build, redeploy the files listed in `api/`, `lib/`, root modules and
 
 Configuration:
 
+- The Valhalla request timeout is 10 s with 2 attempts; network, rate-limit
+  and timeout errors are service-wide and fail fast (504) without splitting the
+  chunk into many slow retries.
 - `docs/js/road-snap-config.js` → `ROAD_SNAP_DEFAULTS.proxyUrl` is set to
   `https://trackfix-road-snap.vercel.app/snap`.
 - `app/src/main/res/values/strings.xml` → `road_snap_endpoint` is set to

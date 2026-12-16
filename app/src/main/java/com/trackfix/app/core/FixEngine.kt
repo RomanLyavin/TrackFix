@@ -1,5 +1,6 @@
 package com.trackfix.app.core
 
+import com.trackfix.app.roadsnap.RoadSnapAttempt
 import com.trackfix.app.roadsnap.RoadSnapClient
 import com.trackfix.app.roadsnap.RoadSnapException
 import com.trackfix.app.roadsnap.RoadSnapResponse
@@ -211,7 +212,8 @@ object FixEngine {
         originalName: String,
         settings: FixSettings,
         endpoint: String,
-        transport: RoadSnapTransport? = null
+        transport: RoadSnapTransport? = null,
+        onAttempt: ((RoadSnapAttempt) -> Unit)? = null
     ): RoadSnapProcessResult {
         val prepared = prepareRoadSnap(originalBytes, originalName, settings)
         val response = RoadSnapClient.snap(
@@ -219,7 +221,8 @@ object FixEngine {
             points = prepared.points,
             profile = settings.roadSnapProfile,
             activityType = prepared.original.type,
-            transport = transport
+            transport = transport,
+            onAttempt = onAttempt
         )
         return finishRoadSnap(prepared, settings, response)
     }

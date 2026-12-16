@@ -1,5 +1,6 @@
 package com.trackfix.app.core
 
+import com.trackfix.app.roadsnap.RoadSnapAttempt
 import com.trackfix.app.roadsnap.RoadSnapClient
 import com.trackfix.app.roadsnap.RoadSnapException
 import com.trackfix.app.roadsnap.RoadSnapHttpResponse
@@ -192,7 +193,8 @@ class RoadSnapClientTest {
                     override fun post(url: String, body: ByteArray, headers: Map<String, String>): RoadSnapHttpResponse {
                         throw SocketTimeoutException("timeout")
                     }
-                }
+                },
+                maxAttempts = 1
             )
             error("expected timeout")
         } catch (e: RoadSnapException) {
@@ -205,12 +207,97 @@ class RoadSnapClientTest {
                     override fun post(url: String, body: ByteArray, headers: Map<String, String>): RoadSnapHttpResponse {
                         throw IOException("offline")
                     }
-                }
+                },
+                maxAttempts = 1
             )
             error("expected network")
         } catch (e: RoadSnapException) {
             assertEquals("network", e.code)
         }
+    }
+
+    private fun okRoadBody() =
+        """{"ok":true,"version":"1.0.0","profile":"pedestrian","service":"valhalla",""" +
+            """"paths":[[{"lat":55.75,"lon":37.62},{"lat":55.751,"lon":37.62}]],""" +
+            """"stats":{"inputPoints":2,"validPoints":2,"simplifiedPoints":2,"toleranceMeters":1.5,""" +
+            """"chunks":1,"requests":1,"matchedCount":2,"shapes":1},"warnings":[]}"""
+
+    @Test
+    fun transientTimeoutAndServerErrorAreRetriedAutomatically() {
+        val points = listOf(point(0, 55.75, 37.62), point(1, 55.751, 37.62))
+        var calls = 0
+        val attempts = mutableListOf<RoadSnapAttempt>()
+        val transport = object : RoadSnapTransport {
+            override fun post(url: String, body: ByteArray, headers: Map<String, String>): RoadSnapHttpResponse {
+                calls++
+                return when (calls) {
+                    1 -> throw SocketTimeoutException("timeout")
+                    2 -> RoadSnapHttpResponse(
+                        504,
+                        "{\"ok\":false,\"error\":{\"code\":\"timeout\",\"message\":\"slow\"}}"
+                    )
+                    else -> RoadSnapHttpResponse(200, okRoadBody())
+                }
+            }
+        }
+        val result = RoadSnapClient.snap(
+            "https://example.test/road-snap", points,
+            transport = transport,
+            maxAttempts = 3,
+            retryDelayMs = 0L,
+            onAttempt = { attempts.add(it) }
+        )
+        assertEquals(3, calls)
+        assertEquals(listOf(1, 2, 3), attempts.map { it.attempt })
+        assertEquals(listOf(false, true, true), attempts.map { it.retrying })
+        assertEquals(listOf(null, "timeout", "timeout"), attempts.map { it.previousErrorCode })
+        assertTrue(attempts.all { it.maxAttempts == 3 })
+        assertEquals(1, result.paths.size)
+    }
+
+    @Test
+    fun retryStopsAfterMaxAttemptsAndDoesNotRetryRateLimit() {
+        val points = listOf(point(0, 55.75, 37.62), point(1, 55.751, 37.62))
+        var timeoutCalls = 0
+        try {
+            RoadSnapClient.snap(
+                "https://example.test/road-snap", points,
+                transport = object : RoadSnapTransport {
+                    override fun post(url: String, body: ByteArray, headers: Map<String, String>): RoadSnapHttpResponse {
+                        timeoutCalls++
+                        throw SocketTimeoutException("timeout")
+                    }
+                },
+                maxAttempts = 3,
+                retryDelayMs = 0L
+            )
+            error("expected timeout")
+        } catch (e: RoadSnapException) {
+            assertEquals("timeout", e.code)
+        }
+        assertEquals(3, timeoutCalls)
+
+        var rateCalls = 0
+        try {
+            RoadSnapClient.snap(
+                "https://example.test/road-snap", points,
+                transport = object : RoadSnapTransport {
+                    override fun post(url: String, body: ByteArray, headers: Map<String, String>): RoadSnapHttpResponse {
+                        rateCalls++
+                        return RoadSnapHttpResponse(
+                            429,
+                            "{\"ok\":false,\"error\":{\"code\":\"rate_limited\",\"message\":\"slow down\"}}"
+                        )
+                    }
+                },
+                maxAttempts = 3,
+                retryDelayMs = 0L
+            )
+            error("expected rate_limited")
+        } catch (e: RoadSnapException) {
+            assertEquals("rate_limited", e.code)
+        }
+        assertEquals(1, rateCalls)
     }
 
     @Test
