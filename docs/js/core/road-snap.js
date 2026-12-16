@@ -14,7 +14,7 @@
 import { Geo } from './geo.js';
 import { ReferencePath } from './reference.js';
 import { fixTrack } from './trackfixer.js';
-import { ROAD_SNAP_DEFAULTS } from '../road-snap-config.js?v=1.10.0';
+import { ROAD_SNAP_DEFAULTS } from '../road-snap-config.js?v=1.10.0-preview1';
 
 const VALID_PROFILES = new Set(['pedestrian', 'bicycle', 'auto']);
 

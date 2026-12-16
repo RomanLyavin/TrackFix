@@ -173,7 +173,17 @@
           </div>
           <div class="preview-panel">
             <span class="preview-caption">Исправленный трек</span>
-            <canvas data-preview="fix-preview-after" aria-hidden="true"></canvas>
+            <canvas data-preview="fix-preview-after" data-preview-zoom tabindex="0" role="img"
+              aria-label="График результата: колесо мыши или кнопки для масштаба, перетаскивание для перемещения"
+              aria-describedby="fix-preview-zoom-hint"></canvas>
+            <div class="preview-toolbar" data-preview-controls>
+              <button type="button" class="preview-zoom-btn" data-zoom-action="out" aria-label="Уменьшить масштаб">−</button>
+              <span class="preview-zoom-value" data-zoom-value aria-live="polite">100%</span>
+              <button type="button" class="preview-zoom-btn" data-zoom-action="in" aria-label="Увеличить масштаб">+</button>
+              <button type="button" class="preview-zoom-btn" data-zoom-action="reset">Сброс</button>
+              <span class="preview-zoom-hint" id="fix-preview-zoom-hint">Колесо — масштаб, перетаскивание — сдвиг</span>
+            </div>
+            <span class="preview-legend" data-preview-legend hidden>Пунктир — используемые дороги и тропинки OpenStreetMap</span>
             <span class="preview-meta" hidden></span>
           </div>
         </div>
@@ -374,6 +384,6 @@
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <script type="module" src="app.js?v=1.10.0"></script>
+  <script type="module" src="app.js?v=1.10.0-preview1"></script>
 </body>
 </html>

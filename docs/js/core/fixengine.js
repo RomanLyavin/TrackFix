@@ -11,7 +11,7 @@ import { analyze } from './quality.js';
 import { ReferencePath } from './reference.js';
 import { SpeedLimit } from './speed-limit.js';
 import { fixTrack } from './trackfixer.js';
-import { snapTrackToRoads } from './road-snap.js?v=1.10.0';
+import { snapTrackToRoads } from './road-snap.js?v=1.10.0-preview1';
 
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
 
@@ -385,6 +385,11 @@ export async function processRoadSnap(originalBytes, originalName, settings = {}
     stats: { ...result.stats, pausePointsExcluded, pauseSecondsExcluded },
     warnings: result.warnings || [],
     referenceLengthMeters: snap.roadReference ? snap.roadReference.totalLength : 0,
+    roadPaths: snap.roadReference
+      ? snap.roadReference.paths.map((path) =>
+          path.vertices.map((vertex) => ({ lat: vertex.lat, lon: vertex.lon }))
+        )
+      : [],
     correctionDurationSeconds,
     correctionDistanceMeters,
     qualityBefore,

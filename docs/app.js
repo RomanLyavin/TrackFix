@@ -1,7 +1,14 @@
 import { WEB_VERSION } from './version.js';
 import { bindBugReport } from './js/bug-report.js';
 import { formatDistance, formatDuration, previewInfoText } from './js/preview-meta.js';
-import { compareTracks, renderTrackPreview } from './js/preview.js';
+import {
+  compareTracks,
+  normalizePreviewView,
+  panPreviewView,
+  renderTrackPreview,
+  roadPreviewPoints,
+  zoomPreviewView
+} from './js/preview.js?v=1.10.0-preview1';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -37,6 +44,7 @@ let toastTimer = null;
 
 const THEME_KEY = 'trackfix-theme';
 const previews = new Map();
+const previewViews = new WeakMap();
 const previewTokens = new WeakMap();
 
 function storedTheme() {
@@ -59,8 +67,29 @@ function previewPalette() {
     after: cssVariable('--preview-after', '#0b6e4f'),
     changed: cssVariable('--preview-changed', '#e8a317'),
     start: cssVariable('--preview-start', '#127a55'),
-    finish: cssVariable('--preview-finish', '#b3261e')
+    finish: cssVariable('--preview-finish', '#b3261e'),
+    roads: cssVariable('--preview-roads', '#3f6fb5')
   };
+}
+
+function previewViewFor(canvas, width, height) {
+  const hasControls = canvas && canvas.hasAttribute('data-preview-zoom');
+  if (!hasControls) return null;
+  return normalizePreviewView(previewViews.get(canvas), width, height);
+}
+
+function updatePreviewZoomUi(canvas, view) {
+  if (!canvas) return;
+  const panel = canvas.closest('.preview-panel');
+  const controls = panel && panel.querySelector('[data-preview-controls]');
+  if (!controls) return;
+  const value = controls.querySelector('[data-zoom-value]');
+  if (value) value.textContent = `${Math.round(view.zoom * 100)}%`;
+  const out = controls.querySelector('[data-zoom-action="out"]');
+  const reset = controls.querySelector('[data-zoom-action="reset"]');
+  if (out) out.disabled = view.zoom <= 1;
+  if (reset) reset.disabled = view.zoom <= 1 && view.panX === 0 && view.panY === 0;
+  canvas.classList.toggle('is-zoomed', view.zoom > 1);
 }
 
 function drawPreview(canvas) {
@@ -86,7 +115,16 @@ function drawPreview(canvas) {
     ...layer,
     color: layer.colorVar ? cssVariable(layer.colorVar, layer.color) : layer.color
   }));
-  renderTrackPreview(ctx, layers, { ...spec.options, width, height, palette: previewPalette() });
+  const view = previewViewFor(canvas, width, height);
+  if (view) previewViews.set(canvas, view);
+  renderTrackPreview(ctx, layers, {
+    ...spec.options,
+    width,
+    height,
+    palette: previewPalette(),
+    view
+  });
+  if (view) updatePreviewZoomUi(canvas, view);
 }
 
 function drawAllPreviews() {
@@ -99,6 +137,11 @@ function setPreview(canvas, layers, options = {}) {
   const pair = canvas.closest('.preview-pair');
   if (box) box.hidden = false;
   if (pair) pair.hidden = false;
+  if (canvas.hasAttribute('data-preview-zoom')) {
+    previewViews.set(canvas, { zoom: 1, panX: 0, panY: 0 });
+  } else {
+    previewViews.delete(canvas);
+  }
   previews.set(canvas, () => ({ layers, options }));
   if (options.points) setPreviewMeta(canvas, options.points, options.note);
   drawPreview(canvas);
@@ -107,6 +150,7 @@ function setPreview(canvas, layers, options = {}) {
 function clearPreview(canvas) {
   if (!canvas) return;
   previews.delete(canvas);
+  previewViews.delete(canvas);
   setPreviewMeta(canvas, []);
   const box = canvas.closest('.track-preview');
   if (box) box.hidden = true;
@@ -118,10 +162,15 @@ function hidePreviewPair(id) {
   const pair = $(`#${id}`);
   if (!pair) return;
   pair.hidden = true;
-  $$('canvas', pair).forEach((canvas) => previews.delete(canvas));
+  const legend = $('[data-preview-legend]', pair);
+  if (legend) legend.hidden = true;
+  $$('canvas', pair).forEach((canvas) => {
+    previews.delete(canvas);
+    previewViews.delete(canvas);
+  });
 }
 
-function showPreviewPair(id, before, after, afterNote = '') {
+function showPreviewPair(id, before, after, afterNote = '', options = {}) {
   const pair = $(`#${id}`);
   if (!pair || (!before.length && !after.length)) {
     hidePreviewPair(id);
@@ -129,12 +178,25 @@ function showPreviewPair(id, before, after, afterNote = '') {
   }
   const comparison = compareTracks(before, after);
   const canvases = $$('canvas', pair);
+  const roadPoints = roadPreviewPoints(options.roadPoints);
   setPreview(canvases[0], [
     { points: before, highlight: comparison.beforeChanged, colorVar: '--preview-before', dashed: true, markers: false }
   ], { points: before });
-  setPreview(canvases[1], [
+  const afterLayers = [
     { points: after, highlight: comparison.afterChanged, colorVar: '--preview-after', markers: true }
-  ], { points: after, note: afterNote });
+  ];
+  if (roadPoints.length) {
+    afterLayers.push({
+      points: roadPoints,
+      colorVar: '--preview-roads',
+      dashed: true,
+      markers: false,
+      lineWidth: 1.4
+    });
+  }
+  setPreview(canvases[1], afterLayers, { points: after, note: afterNote });
+  const legend = canvases[1].closest('.preview-panel')?.querySelector('[data-preview-legend]');
+  if (legend) legend.hidden = roadPoints.length === 0;
 }
 
 function showSinglePreview(id, points) {
@@ -192,6 +254,99 @@ async function setFilePreview(canvas, file, reference = false) {
     setPreview(canvas, [{ points, colorVar: '--preview-after', markers: true }], { points });
   } catch (error) {
     if (previewTokens.get(canvas) === token) clearPreview(canvas);
+  }
+}
+
+function bindPreviewZoom(canvas) {
+  if (!canvas || canvas.dataset.zoomBound === '1') return;
+  canvas.dataset.zoomBound = '1';
+  const panel = canvas.closest('.preview-panel');
+  const controls = panel && panel.querySelector('[data-preview-controls]');
+  let drag = null;
+
+  const measure = () => {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      width: rect.width || canvas.clientWidth,
+      height: rect.height || canvas.clientHeight
+    };
+  };
+  const currentView = () => {
+    const { width, height } = measure();
+    return normalizePreviewView(previewViews.get(canvas), width, height);
+  };
+  const apply = (next) => {
+    const { width, height } = measure();
+    previewViews.set(canvas, normalizePreviewView(next, width, height));
+    drawPreview(canvas);
+  };
+  const zoomAt = (factor, anchorX, anchorY) => {
+    const { width, height } = measure();
+    apply(zoomPreviewView(currentView(), factor, anchorX, anchorY, width, height));
+  };
+  const zoomCenter = (factor) => {
+    const { width, height } = measure();
+    zoomAt(factor, width / 2, height / 2);
+  };
+  const reset = () => {
+    previewViews.set(canvas, { zoom: 1, panX: 0, panY: 0 });
+    drawPreview(canvas);
+  };
+
+  canvas.addEventListener('wheel', (event) => {
+    if (!previews.has(canvas)) return;
+    event.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    zoomAt(event.deltaY < 0 ? 1.25 : 0.8, event.clientX - rect.left, event.clientY - rect.top);
+  }, { passive: false });
+
+  canvas.addEventListener('pointerdown', (event) => {
+    if (!previews.has(canvas)) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const view = currentView();
+    if (view.zoom <= 1) return;
+    drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, view };
+    try { canvas.setPointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+    canvas.classList.add('is-dragging');
+    event.preventDefault();
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const { width, height } = measure();
+    apply(panPreviewView(drag.view, event.clientX - drag.x, event.clientY - drag.y, width, height));
+  });
+  const endDrag = (event) => {
+    if (!drag || (event.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
+    try { canvas.releasePointerCapture(drag.pointerId); } catch (error) { /* ignore */ }
+    drag = null;
+    canvas.classList.remove('is-dragging');
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  canvas.addEventListener('keydown', (event) => {
+    if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      zoomCenter(1.25);
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      zoomCenter(0.8);
+    } else if (event.key === '0') {
+      event.preventDefault();
+      reset();
+    }
+  });
+
+  if (controls) {
+    controls.addEventListener('click', (event) => {
+      const target = event.target && typeof event.target.closest === 'function'
+        ? event.target.closest('[data-zoom-action]')
+        : null;
+      if (!target || target.disabled) return;
+      if (target.dataset.zoomAction === 'in') zoomCenter(1.25);
+      else if (target.dataset.zoomAction === 'out') zoomCenter(0.8);
+      else if (target.dataset.zoomAction === 'reset') reset();
+    });
   }
 }
 
@@ -683,7 +838,7 @@ function bindFix() {
       hideProgress();
     }
     try {
-      const { process, processRoadSnap } = await import('./js/core/fixengine.js?v=1.10.0');
+      const { process, processRoadSnap } = await import('./js/core/fixengine.js?v=1.10.0-preview1');
       const { FIX_WARNINGS } = await import('./js/core/trackfixer.js');
       const originalBytes = await readBytes(original);
       const settings = {
@@ -795,7 +950,9 @@ function bindFix() {
             note = `без пауз ${formatDuration(Math.max(0, elapsed - pauseSeconds))}`;
           }
         }
-        showPreviewPair('fix-preview', before, after, note);
+        showPreviewPair('fix-preview', before, after, note, {
+          roadPoints: result && Array.isArray(result.roadPaths) ? result.roadPaths : []
+        });
       }).catch(() => hidePreviewPair('fix-preview'));
       toast(snapEnabled ? 'Трек привязан к дорогам' : 'Трек исправлен');
     } catch (error) {
@@ -984,6 +1141,7 @@ bindTabs();
 bindDialogs();
 bindBugReport();
 bindFileInputs();
+$$('canvas[data-preview-zoom]').forEach(bindPreviewZoom);
 bindFix();
 bindMerge();
 bindPhoto();

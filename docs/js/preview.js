@@ -3,6 +3,8 @@
 
 const DEFAULT_MAX_POINTS = 3000;
 const DEFAULT_PADDING = 12;
+export const PREVIEW_MIN_ZOOM = 1;
+export const PREVIEW_MAX_ZOOM = 8;
 
 function numberOrNull(value) {
   if (value == null || value === '') return null;
@@ -33,6 +35,85 @@ function isHighlighted(highlight, index) {
 
 function projectedLon(lon, midLat) {
   return lon * Math.cos((midLat * Math.PI) / 180);
+}
+
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Clamp a preview viewport to the available canvas and keep panning inside the
+ * zoomed frame. At zoom 1 the track is always centered.
+ */
+export function normalizePreviewView(view, width, height) {
+  const w = Math.max(0, numberOrNull(width) || 0);
+  const h = Math.max(0, numberOrNull(height) || 0);
+  const rawZoom = numberOrNull(view && view.zoom);
+  const zoom = clampNumber(rawZoom == null ? PREVIEW_MIN_ZOOM : rawZoom, PREVIEW_MIN_ZOOM, PREVIEW_MAX_ZOOM);
+  if (zoom <= PREVIEW_MIN_ZOOM) return { zoom: PREVIEW_MIN_ZOOM, panX: 0, panY: 0 };
+  const maxPanX = (w * (zoom - 1)) / 2;
+  const maxPanY = (h * (zoom - 1)) / 2;
+  const panX = clampNumber(numberOrNull(view && view.panX) || 0, -maxPanX, maxPanX);
+  const panY = clampNumber(numberOrNull(view && view.panY) || 0, -maxPanY, maxPanY);
+  return { zoom, panX, panY };
+}
+
+/**
+ * Zoom around a canvas-local anchor (cursor position). Returns a clamped view.
+ */
+export function zoomPreviewView(view, factor, anchorX, anchorY, width, height) {
+  const w = Math.max(1, numberOrNull(width) || 1);
+  const h = Math.max(1, numberOrNull(height) || 1);
+  const current = normalizePreviewView(view, w, h);
+  const multiplier = numberOrNull(factor);
+  const nextZoom = clampNumber(
+    multiplier == null || multiplier <= 0 ? current.zoom : current.zoom * multiplier,
+    PREVIEW_MIN_ZOOM,
+    PREVIEW_MAX_ZOOM
+  );
+  if (nextZoom <= PREVIEW_MIN_ZOOM) return { zoom: PREVIEW_MIN_ZOOM, panX: 0, panY: 0 };
+  const ax = numberOrNull(anchorX) ?? w / 2;
+  const ay = numberOrNull(anchorY) ?? h / 2;
+  const cx = w / 2;
+  const cy = h / 2;
+  const ratio = nextZoom / current.zoom;
+  return normalizePreviewView({
+    zoom: nextZoom,
+    panX: ax - cx - ratio * (ax - cx - current.panX),
+    panY: ay - cy - ratio * (ay - cy - current.panY)
+  }, w, h);
+}
+
+/** Move an already zoomed preview by screen pixels. */
+export function panPreviewView(view, deltaX, deltaY, width, height) {
+  const current = normalizePreviewView(view, width, height);
+  return normalizePreviewView({
+    zoom: current.zoom,
+    panX: current.panX + (numberOrNull(deltaX) || 0),
+    panY: current.panY + (numberOrNull(deltaY) || 0)
+  }, width, height);
+}
+
+/**
+ * Flatten road geometry paths returned by processRoadSnap into preview points.
+ * Every road path gets its own segmentIndex so the canvas never connects
+ * unrelated pieces of the road network.
+ */
+export function roadPreviewPoints(roadPaths) {
+  const points = [];
+  if (!Array.isArray(roadPaths)) return points;
+  roadPaths.forEach((path, pathIndex) => {
+    if (!Array.isArray(path)) return;
+    for (const vertex of path) {
+      if (!isValidPreviewPoint(vertex)) continue;
+      points.push({
+        lat: Number(vertex.lat),
+        lon: Number(vertex.lon),
+        segmentIndex: pathIndex
+      });
+    }
+  });
+  return points;
 }
 
 function computeFrame(layers, options) {
@@ -159,21 +240,22 @@ export function projectTrack(points, options = {}) {
   return { paths, frame, validCount: indices.length };
 }
 
-function drawMarkers(ctx, projected, palette) {
+function drawMarkers(ctx, projected, palette, zoom = 1) {
   const paths = projected.paths.filter((path) => path.points.length);
   if (!paths.length) return;
   const start = paths[0].points[0];
   const finish = paths[paths.length - 1].points[paths[paths.length - 1].points.length - 1];
 
   ctx.setLineDash([]);
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2 / zoom;
   ctx.fillStyle = palette.start || '#127a55';
   ctx.beginPath();
-  ctx.arc(start.x, start.y, 4, 0, Math.PI * 2);
+  ctx.arc(start.x, start.y, 4 / zoom, 0, Math.PI * 2);
   ctx.fill();
 
+  const size = 7 / zoom;
   ctx.fillStyle = palette.finish || '#b3261e';
-  ctx.fillRect(finish.x - 3.5, finish.y - 3.5, 7, 7);
+  ctx.fillRect(finish.x - size / 2, finish.y - size / 2, size, size);
 }
 
 /** Draw one or more projected layers into a 2D canvas context. */
@@ -190,16 +272,24 @@ export function renderTrackPreview(ctx, layers, options = {}) {
     ctx.fillStyle = palette.surface;
     ctx.fillRect(0, 0, width, height);
   }
+  const view = normalizePreviewView(options.view, width, height);
+  const zoom = view.zoom;
+  ctx.save();
+  if (zoom !== 1 || view.panX !== 0 || view.panY !== 0) {
+    ctx.translate(width / 2 + view.panX, height / 2 + view.panY);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-width / 2, -height / 2);
+  }
 
   for (const layer of layers) {
     if (!layer || !Array.isArray(layer.points)) continue;
     const projected = projectTrack(layer.points, { ...options, frame, highlight: layer.highlight });
     const color = layer.color || palette.after || '#0b6e4f';
     ctx.strokeStyle = color;
-    ctx.lineWidth = numberOrNull(layer.lineWidth) || 1.8;
+    ctx.lineWidth = (numberOrNull(layer.lineWidth) || 1.8) / zoom;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    ctx.setLineDash(layer.dashed ? [5, 4] : []);
+    ctx.setLineDash(layer.dashed ? [5 / zoom, 4 / zoom] : []);
     ctx.beginPath();
     for (const path of projected.paths) {
       if (!path.points.length) continue;
@@ -217,14 +307,15 @@ export function renderTrackPreview(ctx, layers, options = {}) {
         for (const point of path.points) {
           if (!point.changed) continue;
           ctx.beginPath();
-          ctx.arc(point.x, point.y, 2.6, 0, Math.PI * 2);
+          ctx.arc(point.x, point.y, 2.6 / zoom, 0, Math.PI * 2);
           ctx.fill();
         }
       }
     }
 
-    if (layer.markers !== false) drawMarkers(ctx, projected, palette);
+    if (layer.markers !== false) drawMarkers(ctx, projected, palette, zoom);
   }
+  ctx.restore();
 
   return true;
 }

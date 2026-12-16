@@ -236,9 +236,17 @@ export function isValidPreviewPoint(point): boolean;
 export function projectTrack(points, options = {}): { paths, frame, validCount };
 export function renderTrackPreview(ctx, layers, options = {}): boolean;
 export function compareTracks(before, after): { beforeChanged: boolean[], afterChanged: boolean[] };
+export const PREVIEW_MIN_ZOOM = 1;
+export const PREVIEW_MAX_ZOOM = 8;
+export function normalizePreviewView(view, width, height): { zoom, panX, panY };
+export function zoomPreviewView(view, factor, anchorX, anchorY, width, height): { zoom, panX, panY };
+export function panPreviewView(view, deltaX, deltaY, width, height): { zoom, panX, panY };
+export function roadPreviewPoints(roadPaths): Array<{ lat, lon, segmentIndex }>;
 ```
 
 `compareTracks` pairs points by timestamp and marks `beforeChanged`/`afterChanged` only for pairs whose positions differ. Points present on only one side (pause points removed from the output, intermediate points added in a gap) are not highlighted, so the preview does not paint the whole route as corrected.
+
+`renderTrackPreview` accepts `options.view = { zoom, panX, panY }` (clamped to 1–8, panning limited to the zoomed frame), scales line width/dashes/markers so the drawing stays readable at any zoom, and draws `dashed: true` layers as a dashed polyline. `roadPreviewPoints` flattens `roadPaths` from `processRoadSnap` into preview points, assigning one `segmentIndex` per road path so unrelated OSM pieces are never connected. In `docs/app.js` the result canvas marked `data-preview-zoom` supports mouse wheel zoom around the cursor, pointer/touch drag panning, toolbar buttons «−»/«+»/«Сброс» and keys `+`/`−`/`0`; when road snapping was used, the road geometry is drawn dashed on top of the fixed track with a legend.
 
 Point-only geometry: no map, tiles or network. Segment breaks become separate
 paths, invalid coordinates are skipped, and long tracks are sampled while
@@ -262,6 +270,7 @@ export function snapTrackToRoads(points: TrackPoint[], options?): Promise<{
   roadReference: ReferencePath|null,
   profile: 'pedestrian'|'bicycle'|'auto',
   service: string,
+  roadPaths: Array<Array<{ lat: number, lon: number }>>,
   simplify: { toleranceMeters: number, tracePoints: number, simplifiedPoints: number },
   snap: {
     matchedCount: number,
@@ -301,9 +310,9 @@ Exports `ROAD_SNAP_DEFAULTS` (service URL, production Vercel proxy URL `https://
 ## `core/fixengine.js` (addition)
 
 ```js
-export async function processRoadSnap(originalBytes, originalName, settings = {}, options = {}): Promise<ProcessResult & { snap, roadSnapProfile, roadSnapService }>;
+export async function processRoadSnap(originalBytes, originalName, settings = {}, options = {}): Promise<ProcessResult & { snap, roadSnapProfile, roadSnapService, roadPaths }>;
 ```
 
-- Parses the original track, applies the same pause-mask handling as `process()`, calls `snapTrackToRoads()`, applies fixes, removes stale `<distance>`, and returns the same summary shape as `process()` plus `snap` statistics.
+- Parses the original track, applies the same pause-mask handling as `process()`, calls `snapTrackToRoads()`, applies fixes, removes stale `<distance>`, and returns the same summary shape as `process()` plus `snap` statistics and `roadPaths` (the stitched OSM road/trail geometry from `roadReference`, or `[]` when there is no road reference). The web result preview uses `roadPaths` to draw the used roads/trails as a dashed overlay.
 - `settings` additions: `roadSnapMaxDeviationMeters` (default 10), `roadSnapProfile` (`'auto'|'pedestrian'|'bicycle'`), `roadSnapReplaceAll` (default false).
 - `options`: `proxyUrl` (or `roadSnapProxyUrl`) overrides `ROAD_SNAP_DEFAULTS.proxyUrl`; `fetchImpl`, `onProgress` and `signal` are forwarded to `snapTrackToRoads`.
