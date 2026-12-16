@@ -468,3 +468,22 @@ a:hover { text-decoration: underline; }
   .metrics .check { width: 100%; }
   .site-footer { flex-direction: column; align-items: flex-start; }
 }
+
+
+/* Road snap (OSM) */
+.road-snap-box { margin-top: 18px; padding: 18px; border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface-variant); }
+.road-snap-toggle span { font-weight: 600; color: var(--text); }
+.road-snap-options { margin-top: 12px; }
+.road-snap-row { margin-top: 8px; }
+.road-snap-privacy { margin: 10px 0 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.road-snap-privacy code { font-size: 12px; color: inherit; }
+.road-snap-privacy a { color: var(--brand); }
+.file-drop.optional { opacity: 0.88; }
+.file-drop.optional strong::after { content: " (необязательно)"; font-weight: 500; color: var(--muted); font-size: 0.9em; }
+
+
+/* Progress */
+.progress-wrap { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--stroke); border-radius: 12px; background: var(--surface-variant); }
+.progress-label { font-size: 14px; color: var(--muted); margin-bottom: 8px; }
+.progress-track { width: 100%; height: 10px; border-radius: 999px; background: var(--stroke); overflow: hidden; }
+.progress-bar { height: 100%; width: 0%; border-radius: 999px; background: var(--brand); transition: width 0.2s ease; }

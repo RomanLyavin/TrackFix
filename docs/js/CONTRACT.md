@@ -103,7 +103,7 @@ FixResult = {
 };
 ```
 
-Web 1.9.0 implements the reference-priority algorithm described in the
+Web 1.10.0 implements the reference-priority algorithm described in the
 project specification (not a line-by-line port of the old Kotlin code):
 
 - the reference is a continuous polyline; sampling is linear at the source
@@ -165,7 +165,7 @@ export function analyze(points, segmentIndices = null, activityType = null,
                         speedLimitMetersPerSecond = null): TrackQualityReport;
 ```
 
-Port of the quality report structure from `TrackQuality.kt`. Categories are exclusive: `noGps`, `spikes`, `pauses`, `gaps`, in that order. Each category is `{ runs, meters, seconds, isClean }`; the report also exposes `totalRuns`, `totalMeters`, `totalSeconds`, `isClean` and `maxSpeedRatio` (max interval speed / whole-track average speed, ratio). When a shared `speedLimitMetersPerSecond` is passed, before and after use the same rule (in web 1.9.0: 45 km/h run / 100 km/h cycling).
+Port of the quality report structure from `TrackQuality.kt`. Categories are exclusive: `noGps`, `spikes`, `pauses`, `gaps`, in that order. Each category is `{ runs, meters, seconds, isClean }`; the report also exposes `totalRuns`, `totalMeters`, `totalSeconds`, `isClean` and `maxSpeedRatio` (max interval speed / whole-track average speed, ratio). When a shared `speedLimitMetersPerSecond` is passed, before and after use the same rule (in web 1.10.0: 45 km/h run / 100 km/h cycling).
 
 ## `core/fixengine.js`
 
@@ -246,3 +246,64 @@ keeping highlighted points. `highlight` can be a `Set`, an array indexed by
 point position, or a predicate. `layers` are
 `{ points, highlight, color, colorVar, dashed, lineWidth, markers }`; all
 layers of one canvas share a single frame, so before/after pairs are aligned.
+
+
+## `core/road-snap.js`
+
+```js
+export class RoadSnapError extends Error { code: string; details: any }
+
+export function decodePolyline(encoded: string, precision = 6): Array<{ lat, lon, ele: null }>;
+
+export function simplifyTrace(points: TrackPoint[], validIndices: number[], toleranceMeters: number): number[];
+
+export function snapTrackToRoads(points: TrackPoint[], options?): Promise<{
+  result: FixResult,
+  roadReference: ReferencePath|null,
+  profile: 'pedestrian'|'bicycle'|'auto',
+  service: string,
+  simplify: { toleranceMeters: number, tracePoints: number, simplifiedPoints: number },
+  snap: {
+    matchedCount: number,
+    considered: number,
+    changedCount: number,
+    averageDeviationBefore: number,
+    averageDeviationAfter: number,
+    maxDeviationBefore: number,
+    maxDeviationAfter: number,
+    offRoadBefore: number,
+    offRoadAfter: number,
+    chunks: number,
+    requests: number,
+    tracePoints: number,
+    simplifiedPoints: number,
+    mode: 'trackfixer'|'direct'
+  },
+  warnings: string[]
+}>;
+```
+
+- `points`: source track points (the same shape used by `fixTrack`).
+- `options`: `profile` (`'auto'|'pedestrian'|'bicycle'|'foot'|'bike'`, default auto by `activityType`), `activityType`, `maxDeviationMeters` (default 10), `replaceAll` (default false), `fillMissingElevation`, `maxSpeedMetersPerSecond`, `speedLimitMetersPerSecond`, `skipGapAfter` (Set of indices), `service` (`'valhalla'|'osrm'`), `serviceUrl`, `proxyUrl`, `fallbackServiceUrl`, `timeoutMs`, `minRequestIntervalMs`, `maxShapePoints`, `chunkOverlap`, `simplifyToleranceMeters` (default 1.5), `maxTracePoints` (default 1200), `fetchImpl` (custom transport for Node), `signal` (AbortSignal), `onProgress`.
+- The trace is simplified with Ramer–Douglas–Peucker before sending: public FOSSGIS Valhalla accepts at most ~200 points per `trace_attributes` request, so a 40-minute track (2136 points) becomes ~150 points and fits in one request. If the simplified trace is still longer, it is split into chunks of `maxShapePoints` with `chunkOverlap`.
+- Calls Valhalla (FOSSGIS) `trace_attributes` with `shape_match=map_snap`, rate-limited by `minRequestIntervalMs` (1.5 s by default). Only the minimal attribute list (`edge.way_id`, `matched.point`, `matched.type`, `shape`) is requested: the extended list makes the public server hang on long requests.
+- The returned `shape` polylines of all chunks are stitched into one continuous `ReferencePath`, then the existing `fixTrack` runs in normal mode (`followReference: false`) so time/order/sensors/existing elevation are preserved and only points deviating more than the threshold are replaced. Long gaps are filled by the existing fixer logic.
+- A failed chunk is split in half and retried down to 10 points; remaining failures use the OSRM match fallback when `fallbackServiceUrl` is set. Successful chunks are kept.
+- On no match / partial match / chunk failure it returns warnings (`no_road_match`, `partial_road_match`, `points_still_off_road`, `road_service_unavailable`, `chunk_N_failed:<code>`, `chunk_N_partial:<code>`) and keeps original coordinates for unmatched points. Network errors and persistent rate limiting (429) are service-wide: after the normal retry they reject the whole call instead of splitting the chunk or falling back to OSRM.
+- Network/HTTP/timeout errors throw `RoadSnapError` with codes `network`, `timeout`, `rate_limited`, `server_error`, `bad_request`, `cancelled`.
+- `fetchImpl` lets Node callers replace the browser fetch (see `tools/node-fetch.mjs`: fresh connection per request, because FOSSGIS closes keep-alive sockets and Node's undici may hang on them).
+- `proxyUrl` sends the Valhalla POST to a forwarding endpoint instead of `serviceUrl` directly. Stable browser use requires it: the public FOSSGIS HTTP/2 endpoint hangs on repeated `trace_attributes` requests, while HTTP/1.1 with `Connection: close` answers in ~0.3 s. The production default in `ROAD_SNAP_DEFAULTS.proxyUrl` is `https://trackfix-road-snap.vercel.app/snap` (Vercel Function forwarding to Valhalla over fresh HTTP/1.1 connections); `?snapProxy=...` or `localStorage['trackfix-road-snap-proxy']` overrides it, and the local development proxy `tools/road-snap-proxy.mjs` exposes the same `POST /snap` on localhost. Empty string means direct requests.
+
+## `../road-snap-config.js`
+
+Exports `ROAD_SNAP_DEFAULTS` (service URL, production Vercel proxy URL `https://trackfix-road-snap.vercel.app/snap`, timeout, rate limit, chunk sizes, default threshold) and `ROAD_SNAP_ATTRIBUTION` (OSM/ODbL/fixthemap/contact). The URLs are kept here so they can be switched without changing the snapping logic.
+
+## `core/fixengine.js` (addition)
+
+```js
+export async function processRoadSnap(originalBytes, originalName, settings = {}, options = {}): Promise<ProcessResult & { snap, roadSnapProfile, roadSnapService }>;
+```
+
+- Parses the original track, applies the same pause-mask handling as `process()`, calls `snapTrackToRoads()`, applies fixes, removes stale `<distance>`, and returns the same summary shape as `process()` plus `snap` statistics.
+- `settings` additions: `roadSnapMaxDeviationMeters` (default 10), `roadSnapProfile` (`'auto'|'pedestrian'|'bicycle'`), `roadSnapReplaceAll` (default false).
+- `options`: `proxyUrl` (or `roadSnapProxyUrl`) overrides `ROAD_SNAP_DEFAULTS.proxyUrl`; `fetchImpl`, `onProgress` and `signal` are forwarded to `snapTrackToRoads`.

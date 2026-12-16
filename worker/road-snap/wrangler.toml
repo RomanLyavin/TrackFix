@@ -1,0 +1,7 @@
+name = "trackfix-road-snap"
+main = "index.js"
+compatibility_date = "2026-11-29"
+
+# Optional override for local development / tests:
+# [vars]
+# VALHALLA_URL = "https://valhalla1.openstreetmap.de/trace_attributes"

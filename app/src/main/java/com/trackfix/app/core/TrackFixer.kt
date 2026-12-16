@@ -10,7 +10,10 @@ data class FixSettings(
     val maxDeviationMeters: Double = 30.0,
     val fillMissingElevation: Boolean = true,
     val followReference: Boolean = false,
-    val detectPauses: Boolean = false
+    val detectPauses: Boolean = false,
+    val roadSnapMaxDeviationMeters: Double = 10.0,
+    val roadSnapProfile: String = "auto",
+    val roadSnapReplaceAll: Boolean = false
 )
 
 enum class FixWarning {

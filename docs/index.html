@@ -123,9 +123,46 @@
           </label>
         </div>
 
+        <div class="road-snap-box" id="road-snap-box">
+          <label class="check road-snap-toggle">
+            <input type="checkbox" id="snap-to-roads">
+            <span>Привязать к дорогам и тропинкам (OpenStreetMap)</span>
+          </label>
+          <div class="road-snap-options" id="road-snap-options" hidden>
+            <div class="settings-row road-snap-row">
+              <label class="control">
+                <span>Допустимое отклонение от дороги, м</span>
+                <input type="number" id="road-snap-deviation" min="0" max="500" step="1" value="10">
+              </label>
+              <label class="control">
+                <span>Профиль дороги</span>
+                <select id="road-snap-profile">
+                  <option value="auto" selected>Авто (по типу трека)</option>
+                  <option value="pedestrian">Пешком / бег</option>
+                  <option value="bicycle">Велосипед</option>
+                </select>
+              </label>
+            </div>
+            <p class="hint road-snap-privacy" id="road-snap-privacy">
+              При включённой привязке упрощённые координаты трека отправляются на сервер TrackFix
+              (хостинг Vercel) и в сервис картографирования
+              <code>valhalla.openstreetmap.de</code> (FOSSGIS, Германия) для сопоставления с дорогами OSM.
+              Сервисы могут сохранять запросы в технических логах. Эталонный файл не обязателен.
+              Данные карты: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL).
+              Ошибки карты: <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">fixthemap</a>.
+            </p>
+          </div>
+        </div>
+
         <div class="actions">
           <button type="button" class="btn btn-primary" id="fix-run">Исправить маршрут</button>
           <button type="button" class="btn btn-outline" id="fix-download" disabled>Сохранить GPX</button>
+        </div>
+        <div class="progress-wrap" id="fix-progress" hidden aria-live="polite">
+          <div class="progress-label" id="fix-progress-label">Обработка…</div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="progress-bar" id="fix-progress-bar" style="width:0%"></div>
+          </div>
         </div>
         <div class="result" id="fix-result" hidden></div>
         <div class="preview-pair" id="fix-preview" hidden>
@@ -248,7 +285,7 @@
       <span class="privacy-icon">✓</span>
       <div>
         <strong>Ваши файлы остаются у вас</strong>
-        <p>Все вычисления выполняются в браузере. Интернет нужен только для загрузки самой страницы и переходов по ссылкам поддержки, телеграм-чата и канала обновлений.</p>
+        <p>Все вычисления выполняются в браузере. Интернет нужен только для загрузки самой страницы и переходов по ссылкам поддержки, телеграм-чата и канала обновлений. Если включить привязку к дорогам OSM, координаты трека будут отправлены в сервис FOSSGIS (Valhalla) для сопоставления с картой — перед первым запросом приложение попросит подтверждение.</p>
       </div>
     </section>
   </main>
@@ -259,6 +296,7 @@
       <button type="button" class="link-button" data-open="about">О программе</button>
       <a href="https://github.com/RomanLyavin/TrackFix" target="_blank" rel="noopener">GitHub</a>
       <a href="https://github.com/RomanLyavin/TrackFix/releases" target="_blank" rel="noopener">Релизы</a>
+      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OSM</a>
     </span>
   </footer>
 
@@ -308,7 +346,8 @@
       <button type="button" class="btn btn-outline" data-open="bug-report" data-bug-report-text="button"></button>
       <p>При разработке использована ИИ-модель OpenCode.</p>
       <p><a href="mailto:lyrv@t-inform.ru">Почта: lyrv@t-inform.ru</a></p>
-      <p class="hint">Все вычисления выполняются на устройстве. Интернет нужен только для перехода по ссылкам поддержки, телеграм-чата и канала обновлений.</p>
+      <p class="hint">Все вычисления выполняются на устройстве. Интернет нужен только для перехода по ссылкам поддержки, телеграм-чата и канала обновлений. При включённой привязке к дорогам OSM координаты трека отправляются на сервис картографирования FOSSGIS (Valhalla, Германия) для сопоставления с картой; сервис может сохранять запросы в технических логах.</p>
+      <p class="hint">Данные карты: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). Неточная дорога/тропинка? <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">Сообщить в OpenStreetMap</a>.</p>
     </div>
   </dialog>
 
@@ -335,6 +374,6 @@
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <script type="module" src="app.js?v=1.9.0"></script>
+  <script type="module" src="app.js?v=1.10.0"></script>
 </body>
 </html>

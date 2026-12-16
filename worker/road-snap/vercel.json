@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "node -e \"\"",
+  "buildCommand": "node -e \"\"",
+  "rewrites": [
+    { "source": "/road-snap", "destination": "/api/road-snap" },
+    { "source": "/snap", "destination": "/api/snap" },
+    { "source": "/health", "destination": "/api/health" }
+  ],
+  "functions": {
+    "api/road-snap.js": { "maxDuration": 120 },
+    "api/snap.js": { "maxDuration": 30 },
+    "api/health.js": { "maxDuration": 10 }
+  }
+}

@@ -233,6 +233,7 @@
                             android:orientation="vertical">
 
                             <TextView
+                                android:id="@+id/tvReferenceTitle"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="@string/step_reference"
@@ -384,6 +385,79 @@
                         android:text="@string/detect_pauses"
                         android:textAppearance="@style/TextAppearance.TrackFix.Body"
                         android:textColor="@color/text_primary" />
+
+                    <com.google.android.material.checkbox.MaterialCheckBox
+                        android:id="@+id/cbRoadSnap"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/road_snap_toggle"
+                        android:textAppearance="@style/TextAppearance.TrackFix.Body"
+                        android:textColor="@color/text_primary" />
+
+                    <LinearLayout
+                        android:id="@+id/roadSnapOptions"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/road_snap_hint"
+                            android:textAppearance="@style/TextAppearance.TrackFix.Small" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/road_snap_deviation_title"
+                                android:textAppearance="@style/TextAppearance.TrackFix.Body"
+                                android:textColor="@color/text_primary" />
+
+                            <EditText
+                                android:id="@+id/etRoadSnapDeviation"
+                                android:layout_width="72dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:inputType="number"
+                                android:maxLength="3"
+                                android:text="10"
+                                android:textAppearance="@style/TextAppearance.TrackFix.Body" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="@string/road_snap_profile_title"
+                            android:textAppearance="@style/TextAppearance.TrackFix.Body"
+                            android:textColor="@color/text_primary" />
+
+                        <Spinner
+                            android:id="@+id/spRoadSnapProfile"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:entries="@array/road_snap_profiles" />
+
+                        <TextView
+                            android:id="@+id/tvRoadSnapPrivacy"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="@string/road_snap_privacy"
+                            android:textAppearance="@style/TextAppearance.TrackFix.Small" />
+                    </LinearLayout>
 
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>

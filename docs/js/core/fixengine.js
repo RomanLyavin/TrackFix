@@ -11,6 +11,7 @@ import { analyze } from './quality.js';
 import { ReferencePath } from './reference.js';
 import { SpeedLimit } from './speed-limit.js';
 import { fixTrack } from './trackfixer.js';
+import { snapTrackToRoads } from './road-snap.js?v=1.10.0';
 
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
 
@@ -262,6 +263,135 @@ export function process(originalBytes, originalName, referenceBytes, referenceNa
     correctionDistanceMeters,
     qualityBefore,
     qualityAfter
+  };
+}
+
+function correctionSummary(result, calculationPoints, calculationHadCoordinates) {
+  let correctionDurationSeconds = 0.0;
+  let correctionDistanceMeters = 0.0;
+  const resultLength = (result.coordinateChanged || []).length;
+  const touched = new Array(resultLength).fill(false);
+  for (let i = 0; i < resultLength; i++) {
+    const changed = result.coordinateChanged[i] || (result.elevationFilled && result.elevationFilled[i]);
+    if (!changed) continue;
+    if (!calculationHadCoordinates[i]) continue;
+    touched[i] = true;
+  }
+  let index = 0;
+  while (index < resultLength) {
+    if (!touched[index]) { index++; continue; }
+    let end = index;
+    while (end + 1 < resultLength && touched[end + 1]) end++;
+    const startTime = calculationPoints[index]?.timeMs ?? null;
+    const endTime = calculationPoints[end]?.timeMs ?? null;
+    if (startTime !== null && endTime !== null && endTime > startTime) {
+      correctionDurationSeconds += (endTime - startTime) / 1000.0;
+    }
+    for (let k = index + 1; k <= end; k++) {
+      if (Geo.isValidCoordinate(result.lat[k - 1] ?? null, result.lon[k - 1] ?? null) &&
+          Geo.isValidCoordinate(result.lat[k] ?? null, result.lon[k] ?? null)) {
+        correctionDistanceMeters += Geo.distanceMeters(
+          result.lat[k - 1], result.lon[k - 1], result.lat[k], result.lon[k]
+        );
+      }
+    }
+    index = end + 1;
+  }
+  return { correctionDurationSeconds, correctionDistanceMeters };
+}
+
+/**
+ * Snap original track to OSM roads/trails and return a GPX result.
+ * This can work without a reference file.
+ */
+export async function processRoadSnap(originalBytes, originalName, settings = {}, options = {}) {
+  const original = parseTrack(originalBytes, originalName, { reference: false });
+  if (!original.points || original.points.length < 2) {
+    throw new GpxException('original track is too short');
+  }
+
+  const sourcePoints = original.points.map((point) => ({ ...point }));
+  const sourceSegments = segmentIndicesOf(sourcePoints);
+  const speedLimit = SpeedLimit.maxMetersPerSecond(sourcePoints, original.type, sourceSegments);
+  const pause = settings && settings.detectPauses ? pauseMask(sourcePoints) : [];
+  let pausePointsExcluded = 0;
+  let pauseSecondsExcluded = 0;
+  let calculationPoints = sourcePoints;
+  let skipGapAfter = null;
+  if (pause.length) {
+    pauseSecondsExcluded = pauseSeconds(sourcePoints, pause);
+    for (let i = 0; i < sourcePoints.length; i++) {
+      if (pause[i]) pausePointsExcluded++;
+    }
+    if (pausePointsExcluded > 0) {
+      original.points = continuousSourceDistance(sourcePoints, pause);
+      calculationPoints = original.points;
+      skipGapAfter = new Set();
+      let previousOriginalIndex = -1;
+      let keptIndex = 0;
+      for (let i = 0; i < sourcePoints.length; i++) {
+        if (pause[i]) continue;
+        if (previousOriginalIndex >= 0 && i - previousOriginalIndex > 1) {
+          skipGapAfter.add(keptIndex - 1);
+        }
+        previousOriginalIndex = i;
+        keptIndex++;
+      }
+    }
+  }
+
+  const calculationHadCoordinates = calculationPoints.map((point) =>
+    Geo.isValidCoordinate(point.lat ?? null, point.lon ?? null)
+  );
+
+  const snap = await snapTrackToRoads(calculationPoints, {
+    profile: settings.roadSnapProfile || 'auto',
+    activityType: original.type ?? null,
+    maxDeviationMeters: settings.roadSnapMaxDeviationMeters ?? 10,
+    replaceAll: settings.roadSnapReplaceAll === true,
+    fillMissingElevation: settings.fillMissingElevation === true,
+    maxSpeedMetersPerSecond: settings.maxSpeedMetersPerSecond ?? 60,
+    speedLimitMetersPerSecond: speedLimit,
+    skipGapAfter,
+    signal: options.signal || null,
+    onProgress: options.onProgress || null,
+    serviceUrl: options.serviceUrl || undefined,
+    proxyUrl: options.roadSnapProxyUrl || options.proxyUrl || undefined,
+    headers: options.headers || undefined,
+    fetchImpl: options.fetchImpl || undefined
+  });
+
+  const result = snap.result;
+  applyFixes(original, result);
+  const coordinatesChanged = Array.from(result.coordinateChanged || []).some(Boolean);
+  if (coordinatesChanged) removeDistanceExtensions(original);
+  const outputText = serializeGpx(original);
+
+  const qualityBefore = analyze(sourcePoints, sourceSegments, original.type, speedLimit);
+  const afterFile = parseGpx(outputText, { reference: false });
+  const qualityAfter = analyze(
+    afterFile.points,
+    segmentIndicesOf(afterFile.points),
+    afterFile.type ?? original.type,
+    speedLimit
+  );
+
+  const { correctionDurationSeconds, correctionDistanceMeters } =
+    correctionSummary(result, calculationPoints, calculationHadCoordinates);
+
+  return {
+    outputText,
+    suggestedName: suggestedName(originalName, '_fixed'),
+    stats: { ...result.stats, pausePointsExcluded, pauseSecondsExcluded },
+    warnings: result.warnings || [],
+    referenceLengthMeters: snap.roadReference ? snap.roadReference.totalLength : 0,
+    correctionDurationSeconds,
+    correctionDistanceMeters,
+    qualityBefore,
+    qualityAfter,
+    snap: snap.snap || null,
+    roadSnapProfile: snap.profile || null,
+    roadSnapService: snap.service || null
   };
 }
 

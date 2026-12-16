@@ -244,12 +244,16 @@ function toast(message, isError = false) {
 function setBusy(button, busy, busyText = 'Обработка…') {
   if (!button) return;
   if (busy) {
-    button.dataset.originalText = button.textContent;
+    if (button.dataset.busy !== '1') {
+      button.dataset.originalText = button.textContent;
+      button.dataset.busy = '1';
+    }
     button.textContent = busyText;
     button.disabled = true;
   } else {
-    if (button.dataset.originalText) button.textContent = button.dataset.originalText;
+    if (button.dataset.busy === '1') button.textContent = button.dataset.originalText;
     delete button.dataset.originalText;
+    delete button.dataset.busy;
     button.disabled = false;
   }
 }
@@ -528,98 +532,252 @@ function loadImage(src) {
   });
 }
 
+const ROAD_SNAP_CONSENT_KEY = 'trackfix-road-snap-consent';
+const ROAD_SNAP_PROXY_KEY = 'trackfix-road-snap-proxy';
+
+function hasRoadSnapConsent() {
+  try { return localStorage.getItem(ROAD_SNAP_CONSENT_KEY) === '1'; } catch { return false; }
+}
+
+function roadSnapProxyUrl() {
+  try {
+    const fromQuery = new URLSearchParams(window.location.search).get('snapProxy');
+    if (fromQuery) return fromQuery;
+    return localStorage.getItem(ROAD_SNAP_PROXY_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function roadSnapErrorText(error) {
+  switch (error && error.code) {
+    case 'network': return 'Не удалось связаться с сервисом привязки к дорогам. Проверьте подключение к интернету и адрес прокси.';
+    case 'timeout': return 'Сервис привязки к дорогам не ответил вовремя. Попробуйте повторить позже.';
+    case 'rate_limited': return 'Сервис привязки к дорогам временно ограничил частоту запросов. Попробуйте через минуту.';
+    case 'server_error': return 'Сервис привязки к дорогам временно недоступен. Попробуйте позже.';
+    case 'bad_request': return 'Сервис привязки к дорогам отклонил запрос.';
+    case 'not_enough_points': return 'В треке меньше двух точек с координатами — привязка к дорогам невозможна.';
+    case 'invalid_input': return 'В треке нет точек для привязки к дорогам.';
+    case 'cancelled': return 'Привязка к дорогам отменена.';
+    default: return error && error.message ? error.message : 'Не удалось привязать трек к дорогам.';
+  }
+}
+
+function rememberRoadSnapConsent() {
+  try { localStorage.setItem(ROAD_SNAP_CONSENT_KEY, '1'); } catch { /* ignore */ }
+}
+
+async function confirmRoadSnapConsent() {
+  if (hasRoadSnapConsent()) return true;
+  const message = 'При привязке к дорогам упрощённые координаты трека будут отправлены на сервер TrackFix (хостинг Vercel) и в сервис картографирования valhalla.openstreetmap.de (FOSSGIS, Германия), чтобы сопоставить точки с дорогами OpenStreetMap. Сервисы могут сохранять запросы в технических логах.\n\nПродолжить?';
+  const ok = typeof window.confirm === 'function' ? window.confirm(message) : true;
+  if (ok) rememberRoadSnapConsent();
+  return ok;
+}
+
+function syncRoadSnapUi() {
+  const enabled = Boolean($('#snap-to-roads') && $('#snap-to-roads').checked);
+  const options = $('#road-snap-options');
+  if (options) options.hidden = !enabled;
+  const refDrop = $('#drop-reference');
+  if (refDrop) refDrop.classList.toggle('optional', enabled);
+  const refName = $('#reference-name');
+  if (refName && enabled && !state.files.reference) {
+    refName.textContent = 'Не нужен при привязке к OSM';
+  } else if (refName && !enabled && !state.files.reference) {
+    refName.textContent = 'Файл не выбран';
+  }
+}
+
+function bindRoadSnapUi() {
+  const toggle = $('#snap-to-roads');
+  if (!toggle) return;
+  toggle.addEventListener('change', syncRoadSnapUi);
+  syncRoadSnapUi();
+}
+
+function formatSnapWarning(code) {
+  const map = {
+    no_road_match: 'Сервис не нашёл подходящие дороги для этого трека. Координаты оставлены без изменений.',
+    partial_road_match: 'Часть точек не удалось сопоставить с дорогой. Эти точки оставлены исходными.',
+    points_still_off_road: 'Некоторые точки остались дальше допустимого отклонения от дороги.',
+    road_service_unavailable: 'Сервис картографирования не обработал запросы для этого трека. Координаты оставлены без изменений.',
+    rate_limited: 'Сервис картографирования временно ограничил частоту запросов. Попробуйте ещё раз чуть позже.',
+    server_error: 'Сервис картографирования вернул ошибку. Исходный трек не изменён.',
+    timeout: 'Сервис картографирования не ответил вовремя. Исходный трек не изменён.',
+    network: 'Нет связи с сервисом картографирования. Исходный трек не изменён.',
+    cancelled: 'Привязка к дорогам отменена.'
+  };
+  if (map[code]) return map[code];
+  if (typeof code === 'string' && code.startsWith('chunk_') && code.includes('_failed')) {
+    const reason = code.split(':')[1] || '';
+    const reasonText = map[reason] ? ` (${map[reason].replace(/\.$/, '')})` : '';
+    return `Часть трека не удалось привязать: ошибка сервиса на одном из фрагментов${reasonText}.`;
+  }
+  if (typeof code === 'string' && code.startsWith('chunk_') && code.includes('_partial')) {
+    const reason = code.split(':')[1] || '';
+    const reasonText = map[reason] ? ` (${map[reason].replace(/\.$/, '')})` : '';
+    return `Часть трека привязана не полностью: на одном из фрагментов были ошибки сервиса${reasonText}.`;
+  }
+  return null;
+}
+
+
 function bindFix() {
+  bindRoadSnapUi();
   const button = $('#fix-run');
   button.addEventListener('click', async () => {
     const original = state.files.original;
     const reference = state.files.reference;
+    const snapEnabled = Boolean($('#snap-to-roads') && $('#snap-to-roads').checked);
     const resultNode = $('#fix-result');
-    if (!original || !reference) {
-      showError(resultNode, new Error('Выберите исходный трек и эталонный маршрут.'));
+    if (!original || (!reference && !snapEnabled)) {
+      showError(resultNode, new Error(snapEnabled
+        ? 'Выберите исходный трек.'
+        : 'Выберите исходный трек и эталонный маршрут.'));
       return;
     }
 
-    setBusy(button, true, 'Исправление…');
+    if (snapEnabled) {
+      const consented = await confirmRoadSnapConsent();
+      if (!consented) {
+        showError(resultNode, new Error('Привязка к дорогам отменена: нужно согласие на передачу координат в сервис картографирования.'));
+        return;
+      }
+    }
+
+    const progressWrap = $('#fix-progress');
+    const progressLabel = $('#fix-progress-label');
+    const progressBar = $('#fix-progress-bar');
+    const showProgress = (label, value = null) => {
+      if (!progressWrap) return;
+      progressWrap.hidden = false;
+      if (progressLabel) progressLabel.textContent = label;
+      if (progressBar && value !== null) {
+        const pct = Math.max(0, Math.min(100, value));
+        progressBar.style.width = pct + '%';
+        progressBar.style.opacity = '';
+        const track = progressBar.parentElement;
+        if (track) track.setAttribute('aria-valuenow', String(Math.round(pct)));
+      }
+      if (progressBar && value === null) {
+        progressBar.style.width = '100%';
+        progressBar.style.opacity = '0.35';
+        const track = progressBar.parentElement;
+        if (track) track.setAttribute('aria-valuenow', '0');
+      }
+    };
+    const hideProgress = () => {
+      if (!progressWrap) return;
+      progressWrap.hidden = true;
+      if (progressBar) { progressBar.style.width = '0%'; progressBar.style.opacity = ''; }
+      if (progressLabel) progressLabel.textContent = 'Обработка:';
+    };
+
+    setBusy(button, true, snapEnabled ? 'Привязка к дорогам...' : 'Обработка...');
     resultNode.hidden = true;
     hidePreviewPair('fix-preview');
+    if (snapEnabled) {
+      showProgress('Подготовка запроса к сервису дорог...', null);
+    } else {
+      hideProgress();
+    }
     try {
-      const { process } = await import('./js/core/fixengine.js');
+      const { process, processRoadSnap } = await import('./js/core/fixengine.js?v=1.10.0');
       const { FIX_WARNINGS } = await import('./js/core/trackfixer.js');
-      const [originalBytes, referenceBytes] = await Promise.all([
-        readBytes(original),
-        readBytes(reference)
-      ]);
+      const originalBytes = await readBytes(original);
       const settings = {
         maxDeviationMeters: Math.max(1, Number($('#deviation').value) || 30),
         fillMissingElevation: $('#fill-elevation').checked,
         followReference: $('#follow-reference').checked,
         detectPauses: $('#detect-pauses').checked,
-        maxSpeedMetersPerSecond: 60
+        maxSpeedMetersPerSecond: 60,
+        roadSnapMaxDeviationMeters: Math.max(0, Number($('#road-snap-deviation') ? $('#road-snap-deviation').value : 10) || 0),
+        roadSnapProfile: $('#road-snap-profile') ? $('#road-snap-profile').value : 'auto',
+        roadSnapReplaceAll: false
       };
-      const result = await process(
-        originalBytes, original.name,
-        referenceBytes, reference.name,
-        settings
-      );
+
+      let result;
+      if (snapEnabled) {
+        result = await processRoadSnap(originalBytes, original.name, settings, {
+          proxyUrl: roadSnapProxyUrl() || undefined,
+          onProgress: ({ chunkIndex, chunkCount, points }) => {
+            const total = Math.max(1, Number(chunkCount) || 1);
+            const done = Math.min(total, (Number(chunkIndex) || 0) + 1);
+            const pct = (done / total) * 100;
+            const pts = Number(points) || 0;
+            showProgress(`Привязка к дорогам: фрагмент ${done} из ${total}${pts ? ` (${pts} точек)` : ''}`, pct);
+            setBusy(button, true, `Привязка: ${done}/${total}`);
+          }
+        });
+      } else {
+        const referenceBytes = await readBytes(reference);
+        result = await process(originalBytes, original.name, referenceBytes, reference.name, settings);
+      }
 
       state.fix.output = result.outputText;
       state.fix.name = result.suggestedName || fallbackName(original.name, '_fixed');
       $('#fix-download').disabled = false;
 
       const stats = result.stats || {};
-      const cards = [
-        ['Эталон', formatDistance(result.referenceLengthMeters)]
-      ];
+      const cards = [];
+      if (snapEnabled) {
+        cards.push(['Исправление точек', 'Дороги OSM (FOSSGIS / OSRM match)']);
+        const profileLabels = { pedestrian: 'Пешком / тропинки', bicycle: 'Велосипед', auto: 'Авто' };
+        cards.push(['Профиль', profileLabels[result.roadSnapProfile] || result.roadSnapProfile || 'Авто']);
+      }
+      cards.push(['Эталон', formatDistance(result.referenceLengthMeters)]);
+      if (result.snap) {
+        cards.push(['Привязанных точек', `${result.snap.matchedCount || 0} из ${result.snap.considered || 0}`]);
+        cards.push(['Отклонение до', `ср. ${formatDistance(result.snap.averageDeviationBefore || 0)} / макс. ${formatDistance(result.snap.maxDeviationBefore || 0)}`]);
+        cards.push(['Отклонение после', `ср. ${formatDistance(result.snap.averageDeviationAfter || 0)} / макс. ${formatDistance(result.snap.maxDeviationAfter || 0)}`]);
+      }
       if (stats.reconstructedCoordinates > 0) {
-        cards.push(['Восстановлено по эталону', `${stats.reconstructedCoordinates}`]);
+        cards.push(['Восстановлено из эталона', `${stats.reconstructedCoordinates}`]);
       }
       if (stats.insertedPoints > 0) {
-        cards.push(['Добавлено точек в длинных пропусках', `${stats.insertedPoints}`]);
+        cards.push(['Добавлено точек в длинных разрывах', `${stats.insertedPoints}`]);
       }
-      if (stats.fixedCoordinates > 0 || stats.missingCoordinates > 0 ||
-          (Number(result.correctionDurationSeconds) || 0) > 0) {
-        cards.push([
-          'Исправлено:',
-          `${formatDuration(result.correctionDurationSeconds || 0)} ${formatDistance(result.correctionDistanceMeters || 0)}`
-        ]);
+      if (stats.fixedCoordinates > 0 || stats.missingCoordinates > 0 || (Number(result.correctionDurationSeconds) || 0) > 0) {
+        cards.push(['Исправлено:', `${formatDuration(result.correctionDurationSeconds || 0)} ${formatDistance(result.correctionDistanceMeters || 0)}`]);
       }
       if (stats.frozenCoordinates > 0) {
-        cards.push([
-          'Восстановлено после зависания GPS',
-          `${stats.frozenCoordinates} точек / ${stats.frozenRuns || 0} участков`
-        ]);
+        cards.push(['Восстановлено после потери GPS', `${stats.frozenCoordinates} точек / ${stats.frozenRuns || 0} участков`]);
       }
       if (stats.filledElevations > 0) {
         cards.push(['Заполнено высот', `${stats.filledElevations}`]);
       }
       if (stats.pausePointsExcluded > 0) {
-        cards.push([
-          'Исключено точек паузы',
-          `${stats.pausePointsExcluded} (${formatDuration(Number(stats.pauseSecondsExcluded) || 0)})`
-        ]);
+        cards.push(['Исключено точек паузы', `${stats.pausePointsExcluded} (${formatDuration(Number(stats.pauseSecondsExcluded) || 0)})`]);
       }
       if (stats.unresolvedPoints > 0) {
         cards.push(['Не удалось исправить точек', `${stats.unresolvedPoints}`]);
       }
       if (result.qualityBefore && result.qualityAfter) {
-        cards.push([
-          'Качество трека',
-          `${qualitySpeedValue(result.qualityBefore.maxSpeedRatio)} → ${qualitySpeedValue(result.qualityAfter.maxSpeedRatio)}`
-        ]);
+        cards.push(['Скачок скорости', `${qualitySpeedValue(result.qualityBefore.maxSpeedRatio)} → ${qualitySpeedValue(result.qualityAfter.maxSpeedRatio)}`]);
       }
       if (stats.maxDeviationBefore > 0) {
-        cards.push([
-          'Максимальное отклонение до',
-          stats.maxDeviationCapped ? `больше ${formatDistance(300)}` : formatDistance(stats.maxDeviationBefore)
-        ]);
+        cards.push(['Максимальное отклонение до', stats.maxDeviationCapped ? `более ${formatDistance(300)}` : formatDistance(stats.maxDeviationBefore)]);
       }
 
       const names = FIX_WARNINGS || {};
-      const warnings = Array.from(result.warnings || []).map((warning) => {
+      const warningList = Array.from(result.warnings || []);
+      const chunkFailCount = warningList.filter((w) => typeof w === 'string' && w.startsWith('chunk_') && w.includes('_failed')).length;
+      const warnings = [];
+      const seen = new Set();
+      for (const warning of warningList) {
         const key = typeof warning === 'string' ? warning : '';
-        return FIX_WARNING_TEXT[key] || names[key] || `Предупреждение: ${key}`;
-      });
-      const clean = stats.fixedCoordinates === 0 && stats.unresolvedPoints === 0
+        let text = formatSnapWarning(key) || FIX_WARNING_TEXT[key] || names[key] || `Предупреждение: ${key}`;
+        if (key.startsWith('chunk_') && key.includes('_failed')) {
+          if (seen.has('chunk_failed')) continue;
+          seen.add('chunk_failed');
+          if (chunkFailCount > 1) text = `Часть трека не удалось привязать: ошибки сервиса на ${chunkFailCount} фрагментах.`;
+        }
+        if (seen.has(text)) continue;
+        seen.add(text);
+        warnings.push(text);
+      }
+      const clean = stats.fixedCoordinates === 0 && stats.unresolvedPoints === 0 && !(result.snap && result.snap.changedCount > 0)
         ? FIX_WARNING_TEXT.NOTHING_TO_FIX
         : null;
 
@@ -631,22 +789,23 @@ function bindFix() {
         const pauseSeconds = Number(stats.pauseSecondsExcluded) || 0;
         let note = '';
         if (pauseSeconds > 0 && after.length) {
-          const times = after
-            .map((point) => point.timeMs)
-            .filter((time) => Number.isFinite(time));
+          const times = after.map((point) => point.timeMs).filter((time) => Number.isFinite(time));
           if (times.length) {
             const elapsed = Math.floor((times[times.length - 1] - times[0]) / 1000);
             note = `без пауз ${formatDuration(Math.max(0, elapsed - pauseSeconds))}`;
           }
         }
         showPreviewPair('fix-preview', before, after, note);
-      })
-        .catch(() => hidePreviewPair('fix-preview'));
-      toast('Трек исправлен');
+      }).catch(() => hidePreviewPair('fix-preview'));
+      toast(snapEnabled ? 'Трек привязан к дорогам' : 'Трек исправлен');
     } catch (error) {
-      showError(resultNode, error);
-      toast('Не удалось исправить трек', true);
+      const shown = snapEnabled && error && error.name === 'RoadSnapError'
+        ? new Error(roadSnapErrorText(error))
+        : error;
+      showError(resultNode, shown);
+      toast(snapEnabled ? 'Не удалось привязать трек к дорогам' : 'Не удалось исправить трек', true);
     } finally {
+      hideProgress();
       setBusy(button, false);
     }
   });
@@ -655,6 +814,7 @@ function bindFix() {
     if (state.fix.output) downloadText(state.fix.output, state.fix.name);
   });
 }
+
 
 function bindMerge() {
   const button = $('#merge-run');

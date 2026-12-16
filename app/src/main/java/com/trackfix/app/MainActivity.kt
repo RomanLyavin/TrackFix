@@ -8,15 +8,20 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.text.Editable
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.TextWatcher
 import android.text.format.Formatter
+import android.text.method.LinkMovementMethod
 import android.text.style.ImageSpan
 import android.util.Log
 import android.view.View
+import android.widget.AdapterView
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +30,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.text.HtmlCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
@@ -48,6 +54,8 @@ import com.trackfix.app.core.TrackInfo
 import com.trackfix.app.core.TrackPreview
 import com.trackfix.app.core.TrackPreviewBuilder
 import com.trackfix.app.core.TrackQualityReport
+import com.trackfix.app.roadsnap.RoadSnapException
+import com.trackfix.app.roadsnap.RoadSnapSummary
 import com.trackfix.app.bugreport.BugReportClient
 import com.trackfix.app.bugreport.BugReportFile
 import com.trackfix.app.bugreport.BugReportMeta
@@ -96,6 +104,8 @@ class MainActivity : AppCompatActivity() {
     private val mergeSelections = mutableListOf<MergeSelection>()
     private var lastResult: ProcessResult? = null
     private var lastMergeResult: MergeResult? = null
+    private var lastRoadSnap: RoadSnapSummary? = null
+    private var lastRoadSnapWarnings: List<String> = emptyList()
     private var processing = false
     private var saving = false
     private var originalLoadToken = 0
@@ -113,7 +123,9 @@ class MainActivity : AppCompatActivity() {
     private var updateBusy = false
     private var pendingUpdateApk: File? = null
     private lateinit var themePreferences: SharedPreferences
+    private lateinit var roadSnapPreferences: SharedPreferences
     private var themeChoice: ThemeChoice = ThemeChoice.FOLLOW_SYSTEM
+    private val roadSnapProfiles = arrayOf("auto", "pedestrian", "bicycle")
 
     private val mergeTimeFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.forLanguageTag("ru-RU"))
@@ -130,6 +142,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var photoShareController: PhotoShareController
     private lateinit var tvOriginalName: TextView
     private lateinit var tvOriginalInfo: TextView
+    private lateinit var tvReferenceTitle: TextView
     private lateinit var tvReferenceName: TextView
     private lateinit var tvReferenceInfo: TextView
     private lateinit var btnPickOriginal: MaterialButton
@@ -140,6 +153,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cbFillElevation: MaterialCheckBox
     private lateinit var cbFollowReference: MaterialCheckBox
     private lateinit var cbDetectPauses: MaterialCheckBox
+    private lateinit var cbRoadSnap: MaterialCheckBox
+    private lateinit var roadSnapOptions: View
+    private lateinit var etRoadSnapDeviation: EditText
+    private lateinit var spRoadSnapProfile: Spinner
+    private lateinit var tvRoadSnapPrivacy: TextView
     private lateinit var tvVersionNote: TextView
     private lateinit var mergeFileList: LinearLayout
     private lateinit var tvMergeEmpty: TextView
@@ -202,6 +220,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         themePreferences = getSharedPreferences(ThemePreference.PREFS_NAME, MODE_PRIVATE)
+        roadSnapPreferences = getSharedPreferences(ROAD_SNAP_PREFS, MODE_PRIVATE)
         themeChoice = ThemePreference.read(themePreferences)
         AppCompatDelegate.setDefaultNightMode(ThemePreference.delegateMode(themeChoice))
         super.onCreate(savedInstanceState)
@@ -217,6 +236,7 @@ class MainActivity : AppCompatActivity() {
         photoContent = findViewById(R.id.photoContent)
         tvOriginalName = findViewById(R.id.tvOriginalName)
         tvOriginalInfo = findViewById(R.id.tvOriginalInfo)
+        tvReferenceTitle = findViewById(R.id.tvReferenceTitle)
         tvReferenceName = findViewById(R.id.tvReferenceName)
         tvReferenceInfo = findViewById(R.id.tvReferenceInfo)
         btnPickOriginal = findViewById(R.id.btnPickOriginal)
@@ -227,6 +247,14 @@ class MainActivity : AppCompatActivity() {
         cbFillElevation = findViewById(R.id.cbFillElevation)
         cbFollowReference = findViewById(R.id.cbFollowReference)
         cbDetectPauses = findViewById(R.id.cbDetectPauses)
+        cbRoadSnap = findViewById(R.id.cbRoadSnap)
+        roadSnapOptions = findViewById(R.id.roadSnapOptions)
+        etRoadSnapDeviation = findViewById(R.id.etRoadSnapDeviation)
+        spRoadSnapProfile = findViewById(R.id.spRoadSnapProfile)
+        tvRoadSnapPrivacy = findViewById(R.id.tvRoadSnapPrivacy)
+        tvRoadSnapPrivacy.text =
+            HtmlCompat.fromHtml(getString(R.string.road_snap_privacy), HtmlCompat.FROM_HTML_MODE_LEGACY)
+        tvRoadSnapPrivacy.movementMethod = LinkMovementMethod.getInstance()
         tvVersionNote = findViewById(R.id.tvVersionNote)
         tvVersionNote.text = getString(R.string.version_note, currentVersionName())
         mergeFileList = findViewById(R.id.mergeFileList)
@@ -273,6 +301,22 @@ class MainActivity : AppCompatActivity() {
         cbFillElevation.setOnCheckedChangeListener { _, _ -> clearResult() }
         cbFollowReference.setOnCheckedChangeListener { _, _ -> clearResult() }
         cbDetectPauses.setOnCheckedChangeListener { _, _ -> clearResult() }
+        cbRoadSnap.setOnCheckedChangeListener { _, _ ->
+            clearResult()
+            updateRoadSnapUi()
+            updateFileUi()
+        }
+        etRoadSnapDeviation.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) { clearResult() }
+        })
+        spRoadSnapProfile.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                clearResult()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
 
         modeGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
@@ -323,6 +367,14 @@ class MainActivity : AppCompatActivity() {
             cbFillElevation.isChecked = savedInstanceState.getBoolean(KEY_FILL_ELEVATION, true)
             cbFollowReference.isChecked = savedInstanceState.getBoolean(KEY_FOLLOW_REFERENCE, false)
             cbDetectPauses.isChecked = savedInstanceState.getBoolean(KEY_DETECT_PAUSES, false)
+            cbRoadSnap.isChecked = savedInstanceState.getBoolean(KEY_ROAD_SNAP, false)
+            etRoadSnapDeviation.setText(
+                savedInstanceState.getString(KEY_ROAD_SNAP_DEVIATION, "10")
+            )
+            spRoadSnapProfile.setSelection(
+                savedInstanceState.getInt(KEY_ROAD_SNAP_PROFILE, 0)
+                    .coerceIn(0, roadSnapProfiles.size - 1)
+            )
             mode = savedInstanceState.getInt(KEY_MODE, Mode.FIX.ordinal).let { ordinal ->
                 Mode.values().getOrNull(ordinal) ?: Mode.FIX
             }
@@ -337,6 +389,7 @@ class MainActivity : AppCompatActivity() {
         )
         updateDeviationLabel(sliderDeviation.value)
         updateModeUi()
+        updateRoadSnapUi()
         updateFileUi()
         renderMergeFiles()
 
@@ -357,6 +410,9 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(KEY_FILL_ELEVATION, cbFillElevation.isChecked)
         outState.putBoolean(KEY_FOLLOW_REFERENCE, cbFollowReference.isChecked)
         outState.putBoolean(KEY_DETECT_PAUSES, cbDetectPauses.isChecked)
+        outState.putBoolean(KEY_ROAD_SNAP, cbRoadSnap.isChecked)
+        outState.putString(KEY_ROAD_SNAP_DEVIATION, etRoadSnapDeviation.text.toString())
+        outState.putInt(KEY_ROAD_SNAP_PROFILE, spRoadSnapProfile.selectedItemPosition)
         originalSelection?.let { outState.putString(KEY_ORIGINAL_URI, it.uri.toString()) }
         referenceSelection?.let { outState.putString(KEY_REFERENCE_URI, it.uri.toString()) }
         outState.putStringArrayList(
@@ -379,6 +435,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun clearResult() {
+        lastRoadSnap = null
+        lastRoadSnapWarnings = emptyList()
         if (lastResult == null && lastMergeResult == null) return
         lastResult = null
         lastMergeResult = null
@@ -386,6 +444,65 @@ class MainActivity : AppCompatActivity() {
         resultPreviewRow.visibility = View.GONE
         tvWarning.visibility = View.GONE
         btnSave.isEnabled = false
+    }
+
+    private fun updateRoadSnapUi() {
+        val enabled = cbRoadSnap.isChecked
+        roadSnapOptions.visibility = if (enabled) View.VISIBLE else View.GONE
+        tvReferenceTitle.setText(
+            if (enabled) R.string.road_snap_reference_optional else R.string.step_reference
+        )
+    }
+
+    private fun roadSnapProfileValue(): String {
+        return roadSnapProfiles[spRoadSnapProfile.selectedItemPosition
+            .coerceIn(0, roadSnapProfiles.size - 1)]
+    }
+
+    private fun roadSnapProfileLabel(profile: String): String {
+        return getString(
+            when (profile) {
+                "pedestrian" -> R.string.road_snap_profile_pedestrian
+                "bicycle" -> R.string.road_snap_profile_bicycle
+                else -> R.string.road_snap_profile_auto
+            }
+        )
+    }
+
+    private fun roadSnapDeviationValue(): Double {
+        return etRoadSnapDeviation.text?.toString()?.trim()?.toDoubleOrNull()
+            ?.coerceIn(0.0, 500.0) ?: 10.0
+    }
+
+    private fun roadSnapErrorMessage(error: RoadSnapException): String {
+        return when (error.code) {
+            "network" -> getString(R.string.road_snap_error_network)
+            "timeout" -> getString(R.string.road_snap_error_timeout)
+            "rate_limited", "too_many_requests" -> getString(R.string.road_snap_error_rate_limited)
+            "server_error" -> getString(R.string.road_snap_error_server)
+            "bad_request", "bad_response" -> getString(R.string.road_snap_error_bad_request)
+            "not_enough_points" -> getString(R.string.road_snap_error_not_enough_points)
+            "no_match" -> getString(R.string.road_snap_error_no_match)
+            "invalid_input", "payload_too_large" -> getString(R.string.road_snap_error_invalid_input)
+            else -> getString(R.string.road_snap_error_generic, error.message ?: error.code)
+        }
+    }
+
+    private fun roadSnapWarningText(code: String): String {
+        val value = code.lowercase()
+        return when {
+            value.contains("still_off_road") ->
+                getString(R.string.warning_road_snap_still_off_road)
+            value.contains("no_match") || value.contains("no_matched") ->
+                getString(R.string.warning_road_snap_no_match)
+            value.startsWith("partial") ->
+                getString(R.string.warning_road_snap_partial)
+            value.startsWith("chunk_") && value.contains("partial") ->
+                getString(R.string.warning_road_snap_chunk_partial)
+            value.startsWith("chunk_") && value.contains("failed") ->
+                getString(R.string.warning_road_snap_chunk_failed)
+            else -> getString(R.string.warning_road_snap_generic, code)
+        }
     }
 
     private fun updateModeUi() {
@@ -427,7 +544,10 @@ class MainActivity : AppCompatActivity() {
 
         val reference = referenceSelection
         if (reference == null) {
-            tvReferenceName.setText(R.string.file_not_selected)
+            tvReferenceName.setText(
+                if (cbRoadSnap.isChecked) R.string.road_snap_reference_not_needed
+                else R.string.file_not_selected
+            )
             tvReferenceInfo.visibility = View.GONE
             referencePreview.setPreview(null)
             referencePreview.visibility = View.GONE
@@ -455,7 +575,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateActionButtons() {
         val hasOutput = lastResult != null || lastMergeResult != null
-        btnFix.isEnabled = !processing && originalSelection != null && referenceSelection != null
+        btnFix.isEnabled = !processing && originalSelection != null &&
+            (referenceSelection != null || cbRoadSnap.isChecked)
         btnMerge.isEnabled = !processing && mergeSelections.size >= 2
         btnPickOriginal.isEnabled = !processing
         btnPickReference.isEnabled = !processing
@@ -651,39 +772,86 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startFix() {
+        if (processing) return
         val original = originalSelection ?: return
-        val reference = referenceSelection ?: return
+        val snapEnabled = cbRoadSnap.isChecked
+        if (referenceSelection == null && !snapEnabled) return
+        if (snapEnabled && !roadSnapPreferences.getBoolean(KEY_ROAD_SNAP_CONSENT, false)) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.road_snap_consent_title)
+                .setMessage(R.string.road_snap_consent_message)
+                .setPositiveButton(R.string.road_snap_continue) { _, _ ->
+                    roadSnapPreferences.edit()
+                        .putBoolean(KEY_ROAD_SNAP_CONSENT, true)
+                        .apply()
+                    startFixNow()
+                }
+                .setNegativeButton(R.string.close, null)
+                .show()
+            return
+        }
+        startFixNow()
+    }
+
+    private fun startFixNow() {
+        val original = originalSelection ?: return
+        val reference = referenceSelection
+        val snapEnabled = cbRoadSnap.isChecked
+        if (!snapEnabled && reference == null) return
         if (processing) return
 
         lastResult = null
         lastMergeResult = null
+        lastRoadSnap = null
+        lastRoadSnapWarnings = emptyList()
         resultCard.visibility = View.GONE
         resultPreviewRow.visibility = View.GONE
         tvWarning.visibility = View.GONE
         setProcessing(true)
+        if (snapEnabled) tvProgressText.setText(R.string.road_snap_processing)
 
         val settings = FixSettings(
             maxDeviationMeters = sliderDeviation.value.toDouble(),
             fillMissingElevation = cbFillElevation.isChecked,
             followReference = cbFollowReference.isChecked,
-            detectPauses = cbDetectPauses.isChecked
+            detectPauses = cbDetectPauses.isChecked,
+            roadSnapMaxDeviationMeters = roadSnapDeviationValue(),
+            roadSnapProfile = roadSnapProfileValue(),
+            roadSnapReplaceAll = false
         )
+        val endpoint = getString(R.string.road_snap_endpoint)
         executor.execute {
             try {
                 val originalBytes = readBytes(original.uri)
-                val referenceBytes = readBytes(reference.uri)
-                val result = FixEngine.process(
-                    originalBytes = originalBytes,
-                    originalName = original.name,
-                    referenceBytes = referenceBytes,
-                    settings = settings
-                )
+                var roadSnapSummary: RoadSnapSummary? = null
+                var roadSnapWarnings: List<String> = emptyList()
+                val result = if (snapEnabled) {
+                    val snapResult = FixEngine.processRoadSnap(
+                        originalBytes = originalBytes,
+                        originalName = original.name,
+                        settings = settings,
+                        endpoint = endpoint
+                    )
+                    roadSnapSummary = snapResult.snap
+                    roadSnapWarnings = snapResult.warnings
+                    snapResult.result
+                } else {
+                    val referenceBytes = readBytes(reference!!.uri)
+                    FixEngine.process(
+                        originalBytes = originalBytes,
+                        originalName = original.name,
+                        referenceBytes = referenceBytes,
+                        settings = settings
+                    )
+                }
                 val before = TrackPreviewBuilder.fromBytes(originalBytes)
                 val after = TrackPreviewBuilder.fromFixResult(originalBytes, result.outputBytes)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     lastResult = result
                     lastMergeResult = null
+                    lastRoadSnap = roadSnapSummary
+                    lastRoadSnapWarnings = roadSnapWarnings
                     setProcessing(false)
                     showResult(result, before, after)
                 }
@@ -692,7 +860,11 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     setProcessing(false)
-                    showProcessError(e)
+                    if (e is RoadSnapException) {
+                        Toast.makeText(this, roadSnapErrorMessage(e), Toast.LENGTH_LONG).show()
+                    } else {
+                        showProcessError(e)
+                    }
                 }
             }
         }
@@ -703,6 +875,8 @@ class MainActivity : AppCompatActivity() {
         val requested = mergeSelections.toList()
         lastResult = null
         lastMergeResult = null
+        lastRoadSnap = null
+        lastRoadSnapWarnings = emptyList()
         resultCard.visibility = View.GONE
         resultPreviewRow.visibility = View.GONE
         tvWarning.visibility = View.GONE
@@ -754,6 +928,31 @@ class MainActivity : AppCompatActivity() {
     ) {
         val stats = result.stats
         val lines = mutableListOf<String>()
+        lastRoadSnap?.let { snap ->
+            lines.add(getString(R.string.summary_road_snap_service))
+            lines.add(getString(R.string.summary_road_snap_profile, roadSnapProfileLabel(snap.profile)))
+            lines.add(
+                getString(
+                    R.string.summary_road_snap_matched,
+                    snap.matchedCount,
+                    snap.considered
+                )
+            )
+            lines.add(
+                getString(
+                    R.string.summary_road_snap_before,
+                    Geo.formatDistance(snap.averageDeviationBefore),
+                    Geo.formatDistance(snap.maxDeviationBefore)
+                )
+            )
+            lines.add(
+                getString(
+                    R.string.summary_road_snap_after,
+                    Geo.formatDistance(snap.averageDeviationAfter),
+                    Geo.formatDistance(snap.maxDeviationAfter)
+                )
+            )
+        }
         if (stats.reconstructedCoordinates > 0) {
             lines.add(
                 getString(
@@ -808,7 +1007,9 @@ class MainActivity : AppCompatActivity() {
                 lines.add(getString(R.string.summary_maxdev, Geo.formatDistance(stats.maxDeviationBefore)))
             }
         }
-        if (stats.fixedCoordinates == 0 && stats.unresolvedPoints == 0) {
+        if (stats.fixedCoordinates == 0 && stats.unresolvedPoints == 0 &&
+            (lastRoadSnap?.changedCount ?: 0) == 0
+        ) {
             lines.add(getString(R.string.summary_clean))
         }
         tvResultSummary.text = lines.joinToString("\n")
@@ -825,6 +1026,10 @@ class MainActivity : AppCompatActivity() {
         }
         if (FixWarning.NO_GPS_RECONSTRUCTED in result.warnings) {
             warningLines.add(getString(R.string.warning_no_gps_reconstructed))
+        }
+        for (warning in lastRoadSnapWarnings) {
+            val line = roadSnapWarningText(warning)
+            if (warningLines.none { it == line }) warningLines.add(line)
         }
         if (warningLines.isNotEmpty()) {
             tvWarning.text = warningLines.joinToString("\n\n")
@@ -967,6 +1172,8 @@ class MainActivity : AppCompatActivity() {
             originalSelection = null
             lastResult = null
             lastMergeResult = null
+            lastRoadSnap = null
+            lastRoadSnapWarnings = emptyList()
             resultCard.visibility = View.GONE
             resultPreviewRow.visibility = View.GONE
             tvWarning.visibility = View.GONE
@@ -1099,7 +1306,10 @@ class MainActivity : AppCompatActivity() {
                     "deviation" to sliderDeviation.value,
                     "fillElevation" to cbFillElevation.isChecked,
                     "followReference" to cbFollowReference.isChecked,
-                    "detectPauses" to cbDetectPauses.isChecked
+                    "detectPauses" to cbDetectPauses.isChecked,
+                    "roadSnap" to cbRoadSnap.isChecked,
+                    "roadSnapDeviation" to roadSnapDeviationValue(),
+                    "roadSnapProfile" to roadSnapProfileValue()
                 )
             )
             status.setText(R.string.bug_report_sending)
@@ -1551,6 +1761,11 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "TrackFix"
+        private const val ROAD_SNAP_PREFS = "trackfix-road-snap"
+        private const val KEY_ROAD_SNAP_CONSENT = "consent"
+        private const val KEY_ROAD_SNAP = "road_snap"
+        private const val KEY_ROAD_SNAP_DEVIATION = "road_snap_deviation"
+        private const val KEY_ROAD_SNAP_PROFILE = "road_snap_profile"
         private const val KEY_MODE = "mode"
         private const val KEY_DEVIATION = "deviation"
         private const val KEY_FILL_ELEVATION = "fill_elevation"

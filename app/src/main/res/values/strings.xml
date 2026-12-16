@@ -24,6 +24,20 @@
     <string name="follow_reference">полностью из эталона</string>
     <string name="fill_elevation">высота из эталона</string>
     <string name="detect_pauses">вычислять паузы</string>
+    <string name="road_snap_toggle">привязать к дорогам и тропинкам (OpenStreetMap)</string>
+    <string name="road_snap_hint">Трек упрощается алгоритмом Рамера–Дугласа–Пекера и отправляется на сервер TrackFix, который сопоставляет его с дорогами OSM через Valhalla. Эталонный файл не обязателен.</string>
+    <string name="road_snap_deviation_title">Допустимое отклонение от дороги, м</string>
+    <string name="road_snap_profile_title">Профиль дороги</string>
+    <string name="road_snap_profile_auto">Авто (по типу трека)</string>
+    <string name="road_snap_profile_pedestrian">Пешком / бег</string>
+    <string name="road_snap_profile_bicycle">Велосипед</string>
+    <string name="road_snap_privacy">При включённой привязке координаты трека отправляются на сервер TrackFix (хостинг Vercel) и в сервис Valhalla (FOSSGIS, Германия); сервисы могут сохранять запросы в технических логах. Данные карты: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> (ODbL). <a href="https://www.openstreetmap.org/fixthemap">Сообщить об ошибке на карте</a>.</string>
+    <string name="road_snap_consent_title">Привязка к дорогам OpenStreetMap</string>
+    <string name="road_snap_consent_message">Упрощённые координаты трека будут отправлены на сервер TrackFix (хостинг Vercel) и в сервис картографирования Valhalla (FOSSGIS, Германия) для сопоставления с дорогами OpenStreetMap. Сервисы могут сохранять запросы в технических логах. Время, пульс, каденс, мощность и высота остаются на устройстве.\n\nПродолжить?</string>
+    <string name="road_snap_continue">Продолжить</string>
+    <string name="road_snap_processing">Привязка к дорогам…</string>
+    <string name="road_snap_reference_optional">Эталонный маршрут (необязательно)</string>
+    <string name="road_snap_reference_not_needed">Не нужен при привязке к OSM</string>
     <string name="fix_button">Исправить маршрут</string>
     <string name="processing">Обработка…</string>
     <string name="result_title">Готово</string>
@@ -177,7 +191,7 @@
     <string name="close">Закрыть</string>
     <string name="error_open_link">Не удалось открыть ссылку.</string>
 
-    <string name="privacy_note">Все вычисления выполняются на устройстве. Интернет нужен только для перехода по ссылкам поддержки, телеграм-чата и канала обновлений.</string>
+    <string name="privacy_note">Все вычисления выполняются на устройстве. Интернет нужен для перехода по ссылкам поддержки, телеграм-чата и канала обновлений. При включённой привязке к дорогам OpenStreetMap координаты трека отправляются на сервер TrackFix (хостинг Vercel) и в сервис Valhalla (FOSSGIS, Германия); сервисы могут сохранять запросы в технических логах. Данные карты: © OpenStreetMap contributors (ODbL).</string>
     <string name="version_note">TrackFix %1$s · Актуальная версия во всех окнах приложения</string>
 
     <plurals name="points_count">
@@ -202,7 +216,27 @@
     <string name="summary_clean">Проблемных координат не найдено. Трек оставлен без изменений.</string>
     <string name="summary_unresolved">Не удалось исправить точек: %1$d</string>
     <string name="summary_warnings">Предупреждения:\n%1$s</string>
+    <string name="summary_road_snap_service">Исправление точек: дороги OSM (Valhalla / OSRM)</string>
+    <string name="summary_road_snap_profile">Профиль дороги: %1$s</string>
+    <string name="summary_road_snap_matched">Привязано к дорогам: %1$d из %2$d упрощённых точек</string>
+    <string name="summary_road_snap_before">Отклонение до: среднее %1$s / макс. %2$s</string>
+    <string name="summary_road_snap_after">Отклонение после: среднее %1$s / макс. %2$s</string>
     <string name="error_generic">Ошибка: %1$s</string>
+    <string name="road_snap_error_network">Не удалось связаться с сервером привязки к дорогам. Проверьте подключение к интернету.</string>
+    <string name="road_snap_error_timeout">Сервер привязки к дорогам не ответил вовремя. Попробуйте позже.</string>
+    <string name="road_snap_error_rate_limited">Сервер привязки к дорогам временно ограничил частоту запросов. Попробуйте через минуту.</string>
+    <string name="road_snap_error_server">Сервер привязки к дорогам временно недоступен. Попробуйте позже.</string>
+    <string name="road_snap_error_bad_request">Сервер привязки к дорогам отклонил запрос.</string>
+    <string name="road_snap_error_not_enough_points">В треке меньше двух точек с координатами — привязка к дорогам невозможна.</string>
+    <string name="road_snap_error_no_match">Сервис не нашёл подходящие дороги для этого трека. Исходный трек не изменён.</string>
+    <string name="road_snap_error_invalid_input">Трек слишком большой или не содержит точек для привязки к дорогам.</string>
+    <string name="road_snap_error_generic">Не удалось привязать трек к дорогам: %1$s</string>
+    <string name="road_snap_endpoint">https://trackfix-road-snap.vercel.app/road-snap</string>
+    <string-array name="road_snap_profiles">
+        <item>@string/road_snap_profile_auto</item>
+        <item>@string/road_snap_profile_pedestrian</item>
+        <item>@string/road_snap_profile_bicycle</item>
+    </string-array>
 
     <string name="file_name_suffix">_fixed</string>
     <string name="save_dialog_title">Сохранить исправленный GPX</string>
@@ -214,6 +248,12 @@
     <string name="warning_no_reference_coverage">Часть проблемных точек не удалось исправить: эталон не покрывает этот участок.</string>
     <string name="warning_reference_segments">В эталонном файле несколько несвязанных сегментов. Корректность стыков проверена приблизительно.</string>
     <string name="warning_no_gps_reconstructed">В исходном файле не было GPS-координат. Маршрут восстановлен по эталону: дистанция распределена по времени движения без пауз. Проверьте результат.</string>
+    <string name="warning_road_snap_partial">Часть точек не удалось сопоставить с дорогой. Эти точки оставлены исходными.</string>
+    <string name="warning_road_snap_no_match">Сервис не нашёл подходящие дороги для этого трека. Координаты оставлены без изменений.</string>
+    <string name="warning_road_snap_still_off_road">Некоторые точки остались дальше допустимого отклонения от дороги.</string>
+    <string name="warning_road_snap_chunk_failed">Часть трека не удалось привязать: ошибка сервиса на одном из фрагментов.</string>
+    <string name="warning_road_snap_chunk_partial">Часть трека привязана не полностью: на одном из фрагментов была ошибка сервиса.</string>
+    <string name="warning_road_snap_generic">Предупреждение сервиса привязки: %1$s</string>
     <string name="error_no_moving_intervals">В треке нет времени движения: все точки отмечены как пауза. Проверьте темп и каденс в исходном файле.</string>
     <!-- BUG_REPORT_STRINGS_START -->
     <string name="bug_report_button">поделиться багом</string>
