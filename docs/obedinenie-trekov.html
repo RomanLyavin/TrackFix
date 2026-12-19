@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Бесплатное объединение треков GPX и FIT онлайн: склейка нескольких записей тренировки в хронологическом порядке с удалением перекрытий. В браузере и Android.">
+  <meta name="keywords" content="объединение треков, объединить треки, объединить GPX, объединить FIT, склеить треки, несколько треков в один GPX, TrackFix, бесплатно">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+  <meta name="author" content="Лявин Роман">
+  <meta name="theme-color" content="#0b6e4f">
+  <title>Объединение треков GPX и FIT онлайн — TrackFix</title>
+  <link rel="canonical" href="https://romanlyavin.github.io/TrackFix/obedinenie-trekov.html">
+  <link rel="alternate" hreflang="ru" href="https://romanlyavin.github.io/TrackFix/obedinenie-trekov.html">
+  <link rel="manifest" href="site.webmanifest">
+  <link rel="icon" href="assets/kr_logo.jpg" type="image/jpeg">
+  <link rel="apple-touch-icon" href="assets/kr_logo.jpg">
+  <meta property="og:type" content="article">
+  <meta property="og:locale" content="ru_RU">
+  <meta property="og:site_name" content="TrackFix">
+  <meta property="og:title" content="Объединение треков GPX и FIT онлайн — TrackFix">
+  <meta property="og:description" content="Объедините несколько треков GPX и FIT в один GPX бесплатно: сортировка по времени, удаление перекрытий, сохранение сегментов.">
+  <meta property="og:url" content="https://romanlyavin.github.io/TrackFix/obedinenie-trekov.html">
+  <meta property="og:image" content="https://romanlyavin.github.io/TrackFix/screenshots/2_1.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem('trackfix-theme');
+        var dark = stored === 'dark' || (!stored && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      } catch (error) {
+        document.documentElement.dataset.theme = 'light';
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css?v=1.10.0-seo1">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebPage",
+        "@id": "https://romanlyavin.github.io/TrackFix/obedinenie-trekov.html#webpage",
+        "url": "https://romanlyavin.github.io/TrackFix/obedinenie-trekov.html",
+        "name": "Объединение треков GPX и FIT онлайн — TrackFix",
+        "description": "Бесплатное объединение нескольких треков GPX и FIT в один GPX с сортировкой по времени и удалением перекрытий.",
+        "inLanguage": "ru",
+        "isPartOf": { "@id": "https://romanlyavin.github.io/TrackFix/#website" }
+      },
+      {
+        "@type": "BreadcrumbList",
+        "@id": "https://romanlyavin.github.io/TrackFix/obedinenie-trekov.html#breadcrumbs",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "TrackFix", "item": "https://romanlyavin.github.io/TrackFix/" },
+          { "@type": "ListItem", "position": 2, "name": "Объединение треков", "item": "https://romanlyavin.github.io/TrackFix/obedinenie-trekov.html" }
+        ]
+      },
+      {
+        "@type": "HowTo",
+        "@id": "https://romanlyavin.github.io/TrackFix/obedinenie-trekov.html#howto",
+        "name": "Как объединить треки GPX и FIT",
+        "totalTime": "PT2M",
+        "step": [
+          { "@type": "HowToStep", "position": 1, "name": "Откройте вкладку объединения", "text": "В TrackFix Web перейдите на вкладку «Объединить треки»." },
+          { "@type": "HowToStep", "position": 2, "name": "Добавьте файлы", "text": "Выберите два или больше треков GPX или FIT." },
+          { "@type": "HowToStep", "position": 3, "name": "Запустите объединение", "text": "Нажмите «Объединить треки»: порядок определяется по времени начала, перекрытия обрезаются." },
+          { "@type": "HowToStep", "position": 4, "name": "Сохраните GPX", "text": "Проверьте общий трек и сохраните его в GPX." }
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://romanlyavin.github.io/TrackFix/obedinenie-trekov.html#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Как объединить несколько треков в один GPX?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Откройте вкладку «Объединить треки», добавьте два или больше файлов GPX или FIT и нажмите «Объединить треки». TrackFix сам отсортирует записи по времени начала и сохранит результат в GPX." }
+          },
+          {
+            "@type": "Question",
+            "name": "Что происходит с перекрывающимися по времени точками?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Повторяющиеся по времени начальные точки следующих файлов обрезаются, а полностью перекрытые по времени файлы пропускаются с предупреждением." }
+          },
+          {
+            "@type": "Question",
+            "name": "Можно ли объединить GPX и FIT вместе?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Да, можно добавлять файлы GPX и FIT в любом сочетании: результат объединения всегда сохраняется в формате GPX." }
+          },
+          {
+            "@type": "Question",
+            "name": "Объединение треков бесплатное?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Да, объединение треков в TrackFix Web бесплатно и выполняется локально в браузере без регистрации; та же возможность есть в бесплатном Android-приложении." }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./" aria-label="TrackFix — на главную">
+        <img src="assets/kr_logo.jpg" alt="" class="brand-logo">
+        <span class="brand-text">
+          <strong>TrackFix <span>1.10.0</span></strong>
+          <small>исправление GPS-треков, объединение и фото</small>
+        </span>
+      </a>
+      <label class="theme-toggle">
+        <input type="checkbox" id="theme-toggle">
+        <span>Тёмный режим</span>
+      </label>
+      <nav class="header-actions" aria-label="Навигация">
+        <a class="btn btn-ghost" href="./">Открыть TrackFix</a>
+        <a class="btn btn-ghost" href="android.html">Android</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="page seo-page">
+    <nav class="seo-breadcrumbs" aria-label="Хлебные крошки">
+      <a href="./">TrackFix</a> → <span>Объединение треков</span>
+    </nav>
+    <h1>Объединение треков GPX и FIT онлайн бесплатно</h1>
+    <p class="seo-lead">TrackFix объединяет несколько треков одной тренировки или поездки в один GPX: сортирует файлы по времени начала, обрезает перекрытия и сохраняет общий маршрут. Работает в браузере и в Android-приложении без регистрации.</p>
+    <div class="seo-actions">
+      <a class="btn btn-primary" href="./">Объединить треки онлайн</a>
+      <a class="btn btn-outline" href="android.html">Скачать для Android</a>
+    </div>
+
+    <h2>Когда нужно объединение треков</h2>
+    <ul class="seo-steps">
+      <li>Тренировка записана частями: часы, телефон или велокомпьютер сохранили отдельные файлы.</li>
+      <li>Нужно склеить несколько GPX или FIT за день в одну хронологическую запись.</li>
+      <li>Файлы частично перекрываются по времени и содержат повторяющиеся точки.</li>
+      <li>Нужен один GPX для загрузки в сервис тренировок или просмотра на карте.</li>
+    </ul>
+
+    <h2>Как объединить несколько треков в один GPX</h2>
+    <ol class="seo-steps">
+      <li>Откройте вкладку «Объединить треки» в TrackFix.</li>
+      <li>Добавьте два или больше файлов GPX или FIT в любом порядке.</li>
+      <li>Нажмите «Объединить треки»: приложение само определит порядок записей по времени начала.</li>
+      <li>Проверьте список файлов, предупреждения и общий трек, затем сохраните результат в GPX.</li>
+    </ol>
+
+    <h2>Что учитывается при склейке треков</h2>
+    <p>Каждый файл сортируется по первому времени записи. Повторяющиеся по времени начальные точки следующих файлов обрезаются, а полностью перекрытые файлы пропускаются с предупреждением. Каждый непустой сегмент исходного файла сохраняется отдельной секцией трека, тип тренировки берётся из первой записи, а устаревшая накопленная дистанция удаляется.</p>
+    <p>Объединение выполняется локально в браузере: файлы никуда не загружаются, регистрация и оплата не нужны. Если координаты записи повреждены, сначала выполните <a href="ispravlenie-gps-treka.html">исправление GPS-трека</a> или <a href="privyazka-treka-k-dorogam.html">привязку к дорожкам OpenStreetMap</a>.</p>
+
+    <section class="seo-faq" id="faq">
+      <h2>Частые вопросы об объединении треков</h2>
+      <div class="seo-faq-grid">
+        <div class="seo-faq-item">
+          <h3>Как объединить несколько треков в один GPX?</h3>
+          <p>Откройте вкладку «Объединить треки», добавьте два или больше файлов GPX или FIT и нажмите «Объединить треки». TrackFix сам отсортирует записи по времени начала и сохранит результат в GPX.</p>
+        </div>
+        <div class="seo-faq-item">
+          <h3>Что происходит с перекрывающимися по времени точками?</h3>
+          <p>Повторяющиеся по времени начальные точки следующих файлов обрезаются, а полностью перекрытые по времени файлы пропускаются с предупреждением.</p>
+        </div>
+        <div class="seo-faq-item">
+          <h3>Можно ли объединить GPX и FIT вместе?</h3>
+          <p>Да, можно добавлять файлы GPX и FIT в любом сочетании: результат объединения всегда сохраняется в формате GPX.</p>
+        </div>
+        <div class="seo-faq-item">
+          <h3>Объединение треков бесплатное?</h3>
+          <p>Да, объединение треков в TrackFix Web бесплатно и выполняется локально в браузере без регистрации; та же возможность есть в бесплатном Android-приложении.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <span>© TrackFix 1.10.0</span>
+    <span class="footer-links">
+      <a href="./">Приложение</a>
+      <a href="ispravlenie-gps-treka.html">Исправление трека</a>
+      <a href="privyazka-treka-k-dorogam.html">Привязка к OSM</a>
+      <a href="android.html">Android</a>
+      <a href="https://github.com/RomanLyavin/TrackFix" target="_blank" rel="noopener">GitHub</a>
+    </span>
+  </footer>
+
+  <script>
+    (function () {
+      var toggle = document.getElementById('theme-toggle');
+      if (!toggle) return;
+      var apply = function (theme, persist) {
+        document.documentElement.dataset.theme = theme;
+        toggle.checked = theme === 'dark';
+        if (persist) {
+          try { localStorage.setItem('trackfix-theme', theme); } catch (error) {}
+        }
+      };
+      apply(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light', false);
+      toggle.addEventListener('change', function () {
+        apply(toggle.checked ? 'dark' : 'light', true);
+      });
+    })();
+  </script>
+</body>
+</html>

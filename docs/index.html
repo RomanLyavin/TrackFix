@@ -3,9 +3,159 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="TrackFix Web — исправление GPS-треков, объединение GPX и FIT, наложение данных тренировки на фото. Все вычисления выполняются в браузере.">
-  <title>TrackFix Web</title>
+  <meta name="description" content="Бесплатное исправление GPS-треков GPX и FIT по эталону или дорожкам OpenStreetMap, объединение треков и корректировка координат тренировок. Онлайн в браузере и Android.">
+  <meta name="keywords" content="исправление трека, исправление GPS-трека, исправить GPS трек, корректировка координат тренировок, объединение треков, объединить GPX, объединить FIT, привязка к дорожкам, привязка к тропинкам, привязка к дорогам, OpenStreetMap, OSM, восстановление трека, TrackFix, бесплатно, Android, веб-версия">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+  <meta name="author" content="Лявин Роман">
+  <meta name="theme-color" content="#0b6e4f">
+  <title>TrackFix — исправление GPS-трека и объединение треков онлайн</title>
+  <link rel="canonical" href="https://romanlyavin.github.io/TrackFix/">
+  <link rel="alternate" hreflang="ru" href="https://romanlyavin.github.io/TrackFix/">
+  <link rel="manifest" href="site.webmanifest">
+  <link rel="sitemap" type="application/xml" href="https://romanlyavin.github.io/TrackFix/sitemap.xml">
   <link rel="icon" href="assets/kr_logo.jpg" type="image/jpeg">
+  <link rel="apple-touch-icon" href="assets/kr_logo.jpg">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="ru_RU">
+  <meta property="og:site_name" content="TrackFix">
+  <meta property="og:title" content="TrackFix — исправление GPS-трека и объединение треков онлайн">
+  <meta property="og:description" content="Бесплатное исправление GPS-треков GPX и FIT по эталону или дорожкам OpenStreetMap, объединение треков и корректировка координат тренировок. Онлайн и Android.">
+  <meta property="og:url" content="https://romanlyavin.github.io/TrackFix/">
+  <meta property="og:image" content="https://romanlyavin.github.io/TrackFix/screenshots/1_1.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1152">
+  <meta property="og:image:height" content="2560">
+  <meta property="og:image:alt" content="TrackFix — приложение для исправления GPS-треков и привязки к дорожкам OpenStreetMap">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="TrackFix — исправление GPS-трека и объединение треков онлайн">
+  <meta name="twitter:description" content="Бесплатное исправление GPS-треков GPX и FIT по эталону или дорожкам OpenStreetMap, объединение треков и корректировка координат тренировок.">
+  <meta name="twitter:image" content="https://romanlyavin.github.io/TrackFix/screenshots/1_1.jpg">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://romanlyavin.github.io/TrackFix/#website",
+        "url": "https://romanlyavin.github.io/TrackFix/",
+        "name": "TrackFix",
+        "description": "Бесплатное исправление GPS-треков GPX и FIT, объединение треков, привязка к дорожкам и тропинкам OpenStreetMap.",
+        "inLanguage": "ru",
+        "publisher": { "@id": "https://romanlyavin.github.io/TrackFix/#author" }
+      },
+      {
+        "@type": "Person",
+        "@id": "https://romanlyavin.github.io/TrackFix/#author",
+        "name": "Лявин Роман",
+        "url": "https://github.com/RomanLyavin"
+      },
+      {
+        "@type": "WebApplication",
+        "@id": "https://romanlyavin.github.io/TrackFix/#webapp",
+        "name": "TrackFix Web — исправление GPS-треков онлайн",
+        "url": "https://romanlyavin.github.io/TrackFix/",
+        "description": "Бесплатное исправление GPS-треков GPX и FIT по эталону или дорожкам OpenStreetMap, объединение треков и корректировка координат тренировок в браузере.",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Any (современный браузер)",
+        "browserRequirements": "Requires JavaScript",
+        "softwareVersion": "1.10.0",
+        "isAccessibleForFree": true,
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
+        "featureList": [
+          "Исправление GPS-трека по эталонному маршруту",
+          "Корректировка координат тренировок",
+          "Привязка к дорожкам и тропинкам OpenStreetMap",
+          "Объединение треков GPX и FIT",
+          "Наложение статистики тренировки на фото"
+        ],
+        "author": { "@id": "https://romanlyavin.github.io/TrackFix/#author" },
+        "isPartOf": { "@id": "https://romanlyavin.github.io/TrackFix/#website" }
+      },
+      {
+        "@type": "MobileApplication",
+        "@id": "https://romanlyavin.github.io/TrackFix/#android",
+        "name": "TrackFix для Android — исправление GPS-треков",
+        "url": "https://romanlyavin.github.io/TrackFix/android.html",
+        "description": "Бесплатное Android-приложение для исправления GPS-треков GPX и FIT, объединения треков, привязки к дорожкам OpenStreetMap и карточек тренировок.",
+        "applicationCategory": "SportsApplication",
+        "operatingSystem": "Android 8.0+",
+        "softwareVersion": "1.10.0",
+        "isAccessibleForFree": true,
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
+        "downloadUrl": "https://github.com/RomanLyavin/TrackFix/releases/latest",
+        "installUrl": "https://github.com/RomanLyavin/TrackFix/releases/latest",
+        "screenshot": "https://romanlyavin.github.io/TrackFix/screenshots/1_1.jpg",
+        "featureList": [
+          "Исправление GPS-трека по эталону",
+          "Привязка к дорожкам и тропинкам OpenStreetMap",
+          "Объединение треков GPX и FIT",
+          "Статистика тренировки на фото",
+          "Работа без регистрации"
+        ],
+        "author": { "@id": "https://romanlyavin.github.io/TrackFix/#author" }
+      },
+      {
+        "@type": "HowTo",
+        "@id": "https://romanlyavin.github.io/TrackFix/#howto",
+        "name": "Как исправить GPS-трек онлайн",
+        "description": "Пошаговая инструкция по исправлению координат тренировки в TrackFix.",
+        "totalTime": "PT2M",
+        "step": [
+          { "@type": "HowToStep", "position": 1, "name": "Выберите исходный трек", "text": "Загрузите файл GPX или FIT с координатами и датчиками." },
+          { "@type": "HowToStep", "position": 2, "name": "Выберите эталон или привязку к OSM", "text": "Укажите эталонный маршрут той же трассы или включите привязку к дорогам и тропинкам OpenStreetMap." },
+          { "@type": "HowToStep", "position": 3, "name": "Запустите исправление", "text": "Настройте допустимое отклонение и нажмите «Исправить маршрут»." },
+          { "@type": "HowToStep", "position": 4, "name": "Сохраните GPX", "text": "Проверьте результат и сохраните исправленный трек в GPX." }
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://romanlyavin.github.io/TrackFix/#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Как бесплатно исправить GPS-трек онлайн?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Откройте TrackFix в браузере, выберите исходный файл GPX или FIT и эталонный маршрут, затем нажмите «Исправить маршрут» и сохраните готовый GPX. Регистрация и оплата не нужны, файлы обрабатываются локально." }
+          },
+          {
+            "@type": "Question",
+            "name": "Как скорректировать координаты тренировки, не меняя пульс, каденс и время?",
+            "acceptedAnswer": { "@type": "Answer", "text": "TrackFix заменяет только координаты проблемных точек, а время, порядок точек, пульс, каденс, мощность, скорость и существующая высота остаются из исходной записи." }
+          },
+          {
+            "@type": "Question",
+            "name": "Как привязать трек к дорожкам и тропинкам OpenStreetMap?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Включите галочку «Привязать к дорогам и тропинкам (OpenStreetMap)», подтвердите передачу упрощённых координат и запустите исправление. Эталонный файл не нужен: трек сопоставляется с дорогами OSM через Valhalla, а результат применяется на устройстве." }
+          },
+          {
+            "@type": "Question",
+            "name": "Как объединить несколько треков GPX или FIT в один файл?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Откройте вкладку «Объединить треки», добавьте два или больше файлов GPX и FIT. TrackFix сам сортирует их по времени начала, убирает перекрытия и сохраняет общий GPX." }
+          },
+          {
+            "@type": "Question",
+            "name": "Поддерживаются ли форматы GPX и FIT?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Да, TrackFix принимает GPX и FIT в качестве исходного трека и эталона, а результат исправления и объединения сохраняет в GPX." }
+          },
+          {
+            "@type": "Question",
+            "name": "Есть ли бесплатная версия для Android?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Да, приложение TrackFix для Android распространяется бесплатно в виде APK на GitHub Releases. Ему нужен Android 8.0 или новее, регистрация не требуется." }
+          },
+          {
+            "@type": "Question",
+            "name": "Куда отправляются координаты при привязке к OpenStreetMap?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Только после вашего подтверждения упрощённые координаты отправляются на сервер TrackFix и в сервис Valhalla (FOSSGIS, Германия). Без включения этой функции файлы никуда не загружаются." }
+          },
+          {
+            "@type": "Question",
+            "name": "Можно ли восстановить трек, если GPS не записался совсем?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Да, если в исходном файле есть время движения, дистанция или скорость, TrackFix восстановит маршрут по эталону или по дорогам OpenStreetMap." }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
   <script>
     (function () {
       try {
@@ -17,7 +167,7 @@
       }
     })();
   </script>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=1.10.0-seo1">
 </head>
 <body>
   <header class="site-header">
@@ -43,9 +193,9 @@
   <main id="top" class="page">
     <section class="hero">
       <div>
-        <p class="eyebrow">Работает прямо в браузере</p>
-        <h1>Исправляйте треки, объединяйте записи и собирайте карточки тренировок</h1>
-        <p class="lead">Выберите файлы GPX или FIT. Данные не отправляются никуда: вся обработка выполняется локально на вашем устройстве.</p>
+        <p class="eyebrow">Бесплатно · онлайн в браузере · Android</p>
+        <h1>Исправление GPS-треков и объединение треков онлайн</h1>
+        <p class="lead">Бесплатно исправьте координаты тренировки в GPX или FIT по эталонному маршруту или привяжите трек к дорожкам и тропинкам OpenStreetMap. Всё работает в браузере, есть приложение для Android.</p>
       </div>
       <div class="hero-card" aria-hidden="true">
         <span class="hero-dot"></span>
@@ -55,6 +205,10 @@
         <strong>GPX · FIT</strong>
       </div>
     </section>
+
+    <noscript>
+      <p class="hint">Для работы онлайн-инструмента TrackFix нужен JavaScript. Включите его в браузере или скачайте бесплатное приложение для Android на странице <a href="android.html">TrackFix для Android</a>.</p>
+    </noscript>
 
     <section class="workbench" aria-label="Инструменты TrackFix">
       <div class="tabs" role="tablist" aria-label="Режимы работы">
@@ -74,7 +228,7 @@
         <div class="panel-head">
           <div>
             <h2>Исправление трека</h2>
-            <p>Восстановите GPS по эталонному маршруту. Время, точки и показатели датчиков сохраняются.</p>
+            <p>Восстановите GPS по эталонному маршруту или привяжите трек к дорогам и тропинкам OpenStreetMap. Время, точки и показатели датчиков сохраняются.</p>
           </div>
           <span class="badge">GPX / FIT → GPX</span>
         </div>
@@ -298,12 +452,81 @@
         <p>Все вычисления выполняются в браузере. Интернет нужен только для загрузки самой страницы и переходов по ссылкам поддержки, телеграм-чата и канала обновлений. Если включить привязку к дорогам OSM, координаты трека будут отправлены в сервис FOSSGIS (Valhalla) для сопоставления с картой — перед первым запросом приложение попросит подтверждение.</p>
       </div>
     </section>
+
+    <section class="seo-content" id="about-service" aria-labelledby="seo-title">
+      <h2 id="seo-title">Бесплатное исправление GPS-треков онлайн и в Android</h2>
+      <p class="seo-lead">TrackFix — бесплатный онлайн-сервис и Android-приложение для исправления GPS-треков, корректировки координат тренировок, объединения треков и привязки к дорожкам и тропинкам OpenStreetMap. Работает с файлами GPX и FIT, не требует регистрации и сохраняет время, порядок точек, пульс, каденс, мощность и высоту.</p>
+      <div class="seo-grid">
+        <article class="seo-card">
+          <h3>Исправление трека и корректировка координат тренировок</h3>
+          <p>Если GPS «уводил» маршрут, появлялись выбросы, пропуски или смещение координат, загрузите исходный GPX или FIT и эталонный маршрут той же трассы. TrackFix заменит только проблемные координаты, сохранив датчики и время.</p>
+          <a href="ispravlenie-gps-treka.html">Подробнее об исправлении GPS-трека</a>
+        </article>
+        <article class="seo-card">
+          <h3>Привязка к дорожкам и тропинкам OpenStreetMap</h3>
+          <p>Нет эталонного файла? Включите привязку к дорогам и тропинкам OSM: трек сопоставляется с картой через Valhalla, а геометрия дорог применяется локально с выбранным порогом отклонения и профилем.</p>
+          <a href="privyazka-treka-k-dorogam.html">Как работает привязка к дорожкам OSM</a>
+        </article>
+        <article class="seo-card">
+          <h3>Объединение треков GPX и FIT</h3>
+          <p>Склейте несколько записей одной тренировки или поездки в один файл: TrackFix определит порядок по времени начала, уберёт перекрывающиеся точки и сохранит общий GPX.</p>
+          <a href="obedinenie-trekov.html">Подробнее об объединении треков</a>
+        </article>
+        <article class="seo-card">
+          <h3>Веб-версия и приложение для Android</h3>
+          <p>Пользуйтесь TrackFix онлайн в браузере или скачайте бесплатное Android-приложение с исправлением треков, объединением, карточками тренировок и привязкой к OSM.</p>
+          <a href="android.html">TrackFix для Android — скачать бесплатно</a>
+        </article>
+      </div>
+
+      <div class="seo-faq" id="faq">
+        <h2>Частые вопросы</h2>
+        <div class="seo-faq-grid">
+          <div class="seo-faq-item">
+            <h3>Как бесплатно исправить GPS-трек онлайн?</h3>
+            <p>Откройте TrackFix в браузере, выберите исходный файл GPX или FIT и эталонный маршрут, затем нажмите «Исправить маршрут» и сохраните готовый GPX. Регистрация и оплата не нужны, файлы обрабатываются локально.</p>
+          </div>
+          <div class="seo-faq-item">
+            <h3>Как скорректировать координаты тренировки, не меняя пульс, каденс и время?</h3>
+            <p>TrackFix заменяет только координаты проблемных точек, а время, порядок точек, пульс, каденс, мощность, скорость и существующая высота остаются из исходной записи.</p>
+          </div>
+          <div class="seo-faq-item">
+            <h3>Как привязать трек к дорожкам и тропинкам OpenStreetMap?</h3>
+            <p>Включите галочку «Привязать к дорогам и тропинкам (OpenStreetMap)», подтвердите передачу упрощённых координат и запустите исправление. Эталонный файл не нужен: трек сопоставляется с дорогами OSM через Valhalla, а результат применяется на устройстве.</p>
+          </div>
+          <div class="seo-faq-item">
+            <h3>Как объединить несколько треков GPX или FIT в один файл?</h3>
+            <p>Откройте вкладку «Объединить треки», добавьте два или больше файлов GPX и FIT. TrackFix сам сортирует их по времени начала, убирает перекрытия и сохраняет общий GPX.</p>
+          </div>
+          <div class="seo-faq-item">
+            <h3>Поддерживаются ли форматы GPX и FIT?</h3>
+            <p>Да, TrackFix принимает GPX и FIT в качестве исходного трека и эталона, а результат исправления и объединения сохраняет в GPX.</p>
+          </div>
+          <div class="seo-faq-item">
+            <h3>Есть ли бесплатная версия для Android?</h3>
+            <p>Да, приложение TrackFix для Android распространяется бесплатно в виде APK на GitHub Releases. Ему нужен Android 8.0 или новее, регистрация не требуется.</p>
+          </div>
+          <div class="seo-faq-item">
+            <h3>Куда отправляются координаты при привязке к OpenStreetMap?</h3>
+            <p>Только после вашего подтверждения упрощённые координаты отправляются на сервер TrackFix и в сервис Valhalla (FOSSGIS, Германия). Без включения этой функции файлы никуда не загружаются.</p>
+          </div>
+          <div class="seo-faq-item">
+            <h3>Можно ли восстановить трек, если GPS не записался совсем?</h3>
+            <p>Да, если в исходном файле есть время движения, дистанция или скорость, TrackFix восстановит маршрут по эталону или по дорогам OpenStreetMap.</p>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="site-footer">
     <span>© TrackFix Web <span data-version></span></span>
     <span class="footer-links">
       <button type="button" class="link-button" data-open="about">О программе</button>
+      <a href="ispravlenie-gps-treka.html">Исправление трека</a>
+      <a href="obedinenie-trekov.html">Объединение треков</a>
+      <a href="privyazka-treka-k-dorogam.html">Привязка к OSM</a>
+      <a href="android.html">Android</a>
       <a href="https://github.com/RomanLyavin/TrackFix" target="_blank" rel="noopener">GitHub</a>
       <a href="https://github.com/RomanLyavin/TrackFix/releases" target="_blank" rel="noopener">Релизы</a>
       <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OSM</a>
@@ -319,7 +542,7 @@
     <div class="modal-body">
       <p>Спасибо за поддержку TrackFix!</p>
       <a href="https://t.tb.ru/pm_short/AOdA22MAdsS" target="_blank" rel="noopener">
-        <img src="assets/donate.jpg" alt="Картинка для поддержки проекта">
+        <img src="assets/donate.jpg" alt="Картинка для поддержки проекта" loading="lazy" decoding="async">
       </a>
       <p class="hint">Нажмите на картинку, чтобы перейти к оплате.</p>
     </div>
@@ -334,7 +557,7 @@
     <div class="modal-body about-body">
       <p class="about-version">TrackFix Web <span data-version></span></p>
       <div class="about-developer">
-        <img src="assets/kr_logo.jpg" alt="Логотип Kuban Runners">
+        <img src="assets/kr_logo.jpg" alt="Логотип Kuban Runners" loading="lazy" decoding="async">
         <div>
           <p>Разработчик: Лявин Роман</p>
           <a href="https://t.me/+0oJbL1UtVVhkYzli" target="_blank" rel="noopener">TG чат лучшего бегового клуба KR</a>

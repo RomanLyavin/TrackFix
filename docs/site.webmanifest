@@ -1,0 +1,20 @@
+{
+  "name": "TrackFix — исправление GPS-треков",
+  "short_name": "TrackFix",
+  "description": "Бесплатное исправление GPS-треков GPX и FIT, объединение треков и привязка к дорожкам OpenStreetMap.",
+  "lang": "ru",
+  "dir": "ltr",
+  "start_url": "https://romanlyavin.github.io/TrackFix/",
+  "scope": "https://romanlyavin.github.io/TrackFix/",
+  "display": "standalone",
+  "background_color": "#f4f7f5",
+  "theme_color": "#0b6e4f",
+  "icons": [
+    {
+      "src": "assets/kr_logo.jpg",
+      "sizes": "640x640",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

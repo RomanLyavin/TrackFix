@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Привязка GPS-трека к дорожкам, тропинкам и дорогам OpenStreetMap без эталонного файла: бесплатно в браузере и Android. Время, пульс, каденс и высота сохраняются.">
+  <meta name="keywords" content="привязка трека к дорожкам, привязка к тропинкам, привязка к дорогам OpenStreetMap, OSM, map matching, Valhalla, исправление GPS-трека, велопрогулка, бег, бесплатно">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+  <meta name="author" content="Лявин Роман">
+  <meta name="theme-color" content="#0b6e4f">
+  <title>Привязка трека к дорожкам и тропинкам OpenStreetMap — TrackFix</title>
+  <link rel="canonical" href="https://romanlyavin.github.io/TrackFix/privyazka-treka-k-dorogam.html">
+  <link rel="alternate" hreflang="ru" href="https://romanlyavin.github.io/TrackFix/privyazka-treka-k-dorogam.html">
+  <link rel="manifest" href="site.webmanifest">
+  <link rel="icon" href="assets/kr_logo.jpg" type="image/jpeg">
+  <link rel="apple-touch-icon" href="assets/kr_logo.jpg">
+  <meta property="og:type" content="article">
+  <meta property="og:locale" content="ru_RU">
+  <meta property="og:site_name" content="TrackFix">
+  <meta property="og:title" content="Привязка трека к дорожкам и тропинкам OpenStreetMap — TrackFix">
+  <meta property="og:description" content="Бесплатная привязка GPS-трека к дорогам, дорожкам и тропинкам OpenStreetMap без эталонного файла.">
+  <meta property="og:url" content="https://romanlyavin.github.io/TrackFix/privyazka-treka-k-dorogam.html">
+  <meta property="og:image" content="https://romanlyavin.github.io/TrackFix/screenshots/1_2.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem('trackfix-theme');
+        var dark = stored === 'dark' || (!stored && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      } catch (error) {
+        document.documentElement.dataset.theme = 'light';
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css?v=1.10.0-seo1">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebPage",
+        "@id": "https://romanlyavin.github.io/TrackFix/privyazka-treka-k-dorogam.html#webpage",
+        "url": "https://romanlyavin.github.io/TrackFix/privyazka-treka-k-dorogam.html",
+        "name": "Привязка трека к дорожкам и тропинкам OpenStreetMap — TrackFix",
+        "description": "Бесплатная привязка GPS-трека к дорожкам, тропинкам и дорогам OpenStreetMap без эталонного файла.",
+        "inLanguage": "ru",
+        "isPartOf": { "@id": "https://romanlyavin.github.io/TrackFix/#website" }
+      },
+      {
+        "@type": "BreadcrumbList",
+        "@id": "https://romanlyavin.github.io/TrackFix/privyazka-treka-k-dorogam.html#breadcrumbs",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "TrackFix", "item": "https://romanlyavin.github.io/TrackFix/" },
+          { "@type": "ListItem", "position": 2, "name": "Привязка к дорожкам OpenStreetMap", "item": "https://romanlyavin.github.io/TrackFix/privyazka-treka-k-dorogam.html" }
+        ]
+      },
+      {
+        "@type": "HowTo",
+        "@id": "https://romanlyavin.github.io/TrackFix/privyazka-treka-k-dorogam.html#howto",
+        "name": "Как привязать трек к дорожкам и тропинкам OpenStreetMap",
+        "totalTime": "PT2M",
+        "step": [
+          { "@type": "HowToStep", "position": 1, "name": "Загрузите исходный трек", "text": "Выберите файл GPX или FIT с координатами." },
+          { "@type": "HowToStep", "position": 2, "name": "Включите привязку к OSM", "text": "Отметьте «Привязать к дорогам и тропинкам (OpenStreetMap)» и подтвердите передачу упрощённых координат." },
+          { "@type": "HowToStep", "position": 3, "name": "Выберите порог и профиль", "text": "Настройте допустимое отклонение от дороги и профиль: авто, пешком/бег или велосипед." },
+          { "@type": "HowToStep", "position": 4, "name": "Запустите и сохраните", "text": "Нажмите «Исправить маршрут», проверьте сводку и сохраните GPX." }
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://romanlyavin.github.io/TrackFix/privyazka-treka-k-dorogam.html#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Что такое привязка трека к дорожкам и тропинкам OpenStreetMap?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Это сопоставление GPS-точек с дорогами, тропинками и дорожками из базы OpenStreetMap. TrackFix получает геометрию подходящих дорог и заменяет координаты только тех точек, которые отклоняются от них больше выбранного порога." }
+          },
+          {
+            "@type": "Question",
+            "name": "Нужен ли эталонный файл для привязки к OSM?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Нет. Достаточно исходного трека GPX или FIT: включите галочку «Привязать к дорогам и тропинкам (OpenStreetMap)» и подтвердите передачу упрощённых координат." }
+          },
+          {
+            "@type": "Question",
+            "name": "Сохраняются ли пульс, каденс и время при привязке к дорогам?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Да. Сервер возвращает только геометрию дорог, а исправление выполняется на устройстве: время, порядок точек, пульс, каденс, мощность, скорость и существующая высота сохраняются." }
+          },
+          {
+            "@type": "Question",
+            "name": "Привязка к дорожкам OpenStreetMap бесплатная?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Да, функция доступна бесплатно в веб-версии и Android-приложении. Координаты отправляются в Valhalla (FOSSGIS) только после явного подтверждения и только в упрощённом виде." }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./" aria-label="TrackFix — на главную">
+        <img src="assets/kr_logo.jpg" alt="" class="brand-logo">
+        <span class="brand-text">
+          <strong>TrackFix <span>1.10.0</span></strong>
+          <small>исправление GPS-треков, объединение и фото</small>
+        </span>
+      </a>
+      <label class="theme-toggle">
+        <input type="checkbox" id="theme-toggle">
+        <span>Тёмный режим</span>
+      </label>
+      <nav class="header-actions" aria-label="Навигация">
+        <a class="btn btn-ghost" href="./">Открыть TrackFix</a>
+        <a class="btn btn-ghost" href="android.html">Android</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="page seo-page">
+    <nav class="seo-breadcrumbs" aria-label="Хлебные крошки">
+      <a href="./">TrackFix</a> → <span>Привязка к дорожкам OpenStreetMap</span>
+    </nav>
+    <h1>Привязка GPS-трека к дорожкам и тропинкам OpenStreetMap</h1>
+    <p class="seo-lead">TrackFix бесплатно привязывает трек к дорогам, дорожкам и тропинкам OpenStreetMap без эталонного файла. Упрощённые координаты сопоставляются с картой через Valhalla, а геометрия дорог применяется на устройстве — время, пульс, каденс, мощность и высота сохраняются.</p>
+    <div class="seo-actions">
+      <a class="btn btn-primary" href="./">Привязать трек к OSM</a>
+      <a class="btn btn-outline" href="android.html">Скачать для Android</a>
+    </div>
+
+    <h2>Когда нужна привязка к дорожкам и тропинкам</h2>
+    <ul class="seo-steps">
+      <li>Нет эталонного трека, а исправить «плавающие» координаты тренировки нужно.</li>
+      <li>Бег, ходьба или велопрогулка проходили по дорожкам, тропинкам и улицам OpenStreetMap.</li>
+      <li>GPS иногда уводил трек во дворы или на соседнюю улицу, но общая форма маршрута верная.</li>
+      <li>Хочется показать на предпросмотре, какими дорогами и тропинками прошёл маршрут.</li>
+    </ul>
+
+    <h2>Как работает привязка к дорогам OpenStreetMap</h2>
+    <ol class="seo-steps">
+      <li>Трек GPX или FIT упрощается алгоритмом Рамера–Дугласа–Пекера на устройстве.</li>
+      <li>После вашего подтверждения упрощённые координаты отправляются на сервер TrackFix и в сервис Valhalla (FOSSGIS, Германия), который сопоставляет их с дорогами OpenStreetMap.</li>
+      <li>Сервер возвращает только геометрию использованных дорог и тропинок; время, датчики и высота на сервер не передаются.</li>
+      <li>На устройстве обычный алгоритм TrackFix применяет геометрию дорог: заменяются только точки с отклонением больше выбранного порога (по умолчанию 10 м).</li>
+      <li>В веб-версии использованные дорожки и тропинки показываются на предпросмотре пунктиром; в Android-приложении доступны профили «Авто», «Пешком / бег» и «Велосипед».</li>
+    </ol>
+
+    <h2>Бесплатно, без регистрации и с сохранением датчиков</h2>
+    <p>Привязка к OpenStreetMap доступна бесплатно в веб-версии и в приложении для Android. Включите галочку «Привязать к дорогам и тропинкам (OpenStreetMap)», подтвердите передачу координат и запустите исправление. Без включения этой функции файлы никуда не загружаются. Данные карты: © OpenStreetMap contributors (ODbL), сообщить об ошибке на карте можно через <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">fixthemap</a>.</p>
+
+    <div class="seo-note">Если у вас есть эталонный трек той же трассы, используйте классическое <a href="ispravlenie-gps-treka.html">исправление GPS-трека по эталону</a>. Объединить несколько записей можно на странице <a href="obedinenie-trekov.html">объединения треков</a>.</div>
+
+    <section class="seo-faq" id="faq">
+      <h2>Частые вопросы о привязке к OpenStreetMap</h2>
+      <div class="seo-faq-grid">
+        <div class="seo-faq-item">
+          <h3>Что такое привязка трека к дорожкам и тропинкам OpenStreetMap?</h3>
+          <p>Это сопоставление GPS-точек с дорогами, тропинками и дорожками из базы OpenStreetMap. TrackFix получает геометрию подходящих дорог и заменяет координаты только тех точек, которые отклоняются от них больше выбранного порога.</p>
+        </div>
+        <div class="seo-faq-item">
+          <h3>Нужен ли эталонный файл для привязки к OSM?</h3>
+          <p>Нет. Достаточно исходного трека GPX или FIT: включите галочку «Привязать к дорогам и тропинкам (OpenStreetMap)» и подтвердите передачу упрощённых координат.</p>
+        </div>
+        <div class="seo-faq-item">
+          <h3>Сохраняются ли пульс, каденс и время при привязке к дорогам?</h3>
+          <p>Да. Сервер возвращает только геометрию дорог, а исправление выполняется на устройстве: время, порядок точек, пульс, каденс, мощность, скорость и существующая высота сохраняются.</p>
+        </div>
+        <div class="seo-faq-item">
+          <h3>Привязка к дорожкам OpenStreetMap бесплатная?</h3>
+          <p>Да, функция доступна бесплатно в веб-версии и Android-приложении. Координаты отправляются в Valhalla (FOSSGIS) только после явного подтверждения и только в упрощённом виде.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <span>© TrackFix 1.10.0</span>
+    <span class="footer-links">
+      <a href="./">Приложение</a>
+      <a href="ispravlenie-gps-treka.html">Исправление трека</a>
+      <a href="obedinenie-trekov.html">Объединение треков</a>
+      <a href="android.html">Android</a>
+      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>
+    </span>
+  </footer>
+
+  <script>
+    (function () {
+      var toggle = document.getElementById('theme-toggle');
+      if (!toggle) return;
+      var apply = function (theme, persist) {
+        document.documentElement.dataset.theme = theme;
+        toggle.checked = theme === 'dark';
+        if (persist) {
+          try { localStorage.setItem('trackfix-theme', theme); } catch (error) {}
+        }
+      };
+      apply(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light', false);
+      toggle.addEventListener('change', function () {
+        apply(toggle.checked ? 'dark' : 'light', true);
+      });
+    })();
+  </script>
+</body>
+</html>
