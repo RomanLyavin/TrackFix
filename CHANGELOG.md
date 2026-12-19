@@ -75,6 +75,14 @@
   страницы `ispravlenie-gps-treka.html`, `obedinenie-trekov.html`,
   `privyazka-treka-k-dorogam.html`, `android.html`. Веб-тестов — 23
   (`seo.test.mjs`).
+- Подтверждение сайта и аналитика (19.12.2026): в `docs/index.html` добавлены
+  метатеги Google (`google-site-verification`) и Bing (`msvalidate.01`); на
+  всех страницах установлен счётчик Яндекс.Метрики `115212076` «TrackFix» и
+  подключён `js/trackfix-analytics.js` (события `apk_click`, `android_click`,
+  `fix_start`, `merge_start`, `fix_download`, `osm_enable`); добавлен ключ
+  IndexNow `docs/e31c058f88d9bbef50aff881edb09d10.txt`. `seo.test.mjs`
+  проверяет метатеги, счётчик, события и ключ. План и статусы продвижения —
+  в `продвижение.md`.
 
 ## 1.9.0 — 15 декабря 2026
 

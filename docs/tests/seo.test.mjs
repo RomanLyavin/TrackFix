@@ -187,4 +187,22 @@ const notFound = read('404.html');
 assert.ok(/<meta name="robots" content="noindex, follow">/.test(notFound), '404 noindex');
 assert.ok(notFound.includes('href="/TrackFix/"'), '404 link home');
 
+// Search engine verification, Yandex Metrika, goal handlers and IndexNow.
+assert.ok(indexHtml.includes('<meta name="google-site-verification" content="NdyEgH0EFD4G1HKgN42lfDpdTW_Sca3asFWHRiQXUho">'), 'Google verification meta');
+assert.ok(indexHtml.includes('<meta name="msvalidate.01" content="46D9EA718AB0059DC655E316B3AF8E3E">'), 'Bing verification meta');
+assert.ok(indexHtml.includes('mc.yandex.ru/metrika/tag.js?id=115212076'), 'index: Metrika counter');
+assert.ok(indexHtml.includes('js/trackfix-analytics.js'), 'index: analytics script');
+for (const page of landingPages) {
+  const html = read(page.file);
+  assert.ok(html.includes('mc.yandex.ru/metrika/tag.js?id=115212076'), `${page.file}: Metrika counter`);
+  assert.ok(html.includes('js/trackfix-analytics.js'), `${page.file}: analytics script`);
+}
+const analytics = read('js/trackfix-analytics.js');
+for (const goal of ['apk_click', 'android_click', 'fix_start', 'merge_start', 'fix_download', 'osm_enable']) {
+  assert.ok(analytics.includes(`'${goal}'`), `analytics missing goal ${goal}`);
+}
+assert.ok(analytics.includes('115212076'), 'analytics counter id');
+const indexNowKey = 'e31c058f88d9bbef50aff881edb09d10';
+assert.equal(read(`${indexNowKey}.txt`).trim(), indexNowKey, 'IndexNow key file');
+
 console.log(`SEO PASS: index FAQ=${indexFaqCount}, landing pages=${landingPages.length}, sitemap=5 URLs`);
