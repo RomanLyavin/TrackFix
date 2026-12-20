@@ -85,6 +85,8 @@ const description = (indexHtml.match(/<meta name="description" content="([^"]+)"
 for (const phrase of ['Бесплатное', 'исправление GPS-треков', 'дорожкам OpenStreetMap', 'объединение треков', 'координат тренировок', 'Android']) {
   assert.ok(description.includes(phrase), `description missing "${phrase}"`);
 }
+assert.ok(description.length >= 80 && description.length <= 160, `description length ${description.length}`);
+assert.ok(indexHtml.includes('alt="TrackFix" class="brand-logo"'), 'index: brand logo alt');
 const keywords = ((indexHtml.match(/<meta name="keywords" content="([^"]+)"/) || [])[1] || '').toLowerCase();
 for (const term of ['исправление трека', 'объединение треков', 'корректировка координат тренировок', 'привязка к дорожкам', 'привязка к тропинкам', 'бесплатно', 'android', 'веб-версия']) {
   assert.ok(keywords.includes(term), `keywords missing "${term}"`);
@@ -148,7 +150,9 @@ for (const page of landingPages) {
   assert.ok(html.includes(`<h1>${page.h1}</h1>`), `${page.file}: h1`);
   assert.equal((html.match(/<h1[\s>]/g) || []).length, 1, `${page.file}: one h1`);
   assert.ok(html.includes(`<link rel="canonical" href="${SITE}${page.file}">`), `${page.file}: canonical`);
-  assert.ok(/<meta name="description" content="[^"]{80,}/.test(html), `${page.file}: description`);
+  const desc = (html.match(/<meta name="description" content="([^"]+)"/) || [])[1] || '';
+  assert.ok(desc.length >= 80 && desc.length <= 160, `${page.file}: description length ${desc.length}`);
+  assert.ok(html.includes('alt="TrackFix" class="brand-logo"'), `${page.file}: brand logo alt`);
   assert.ok(/<meta name="robots" content="index, follow/.test(html), `${page.file}: robots`);
   assert.ok(html.includes('property="og:image"'), `${page.file}: og:image`);
   assert.ok(/href="styles\.css(?:\?[^"]*)?"/.test(html), `${page.file}: stylesheet`);
