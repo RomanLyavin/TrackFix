@@ -216,7 +216,7 @@ MergeResult = {
 };
 ```
 
-Port `app/src/main/java/com/trackfix/app/core/MergeEngine.kt`, including preservation of `<type>` from the earliest source.
+Port `app/src/main/java/com/trackfix/app/core/MergeEngine.kt`, including preservation of `<type>` from the earliest source. The merged root keeps namespace declarations (`xmlns`, `xmlns:*`) collected from every source, so prefixed extension elements in point `innerXml` (for example `gpxtpx:hr`, `gpxtpx:cad`, `gpxtpx:speed`) remain bound; Android `MergeEngine` already copied them, the web merge was fixed on 22.12.2026.
 
 ## `core/activity.js`
 

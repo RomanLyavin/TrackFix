@@ -209,11 +209,32 @@ export function merge(items) {
 
   if (outputPoints.length === 0) throw new MergeError(REASON.EMPTY_RESULT);
 
+  // Point innerXml is copied verbatim and can use prefixed extension elements
+  // (gpxtpx:hr, gpxtpx:cad, vendor namespaces). The merged root must declare
+  // every prefix used by any source: losing xmlns:gpxtpx made the file
+  // invalid XML and intervals.icu rejected it with "Invalid 'gpx' input".
+  const rootAttrs = [];
+  const seenRootAttrs = new Set();
+  const addRootAttr = (attr) => {
+    if (!attr || typeof attr.name !== 'string' || seenRootAttrs.has(attr.name)) return;
+    if (!/^xmlns(?::|$)/.test(attr.name) && attr.name !== 'version' && attr.name !== 'creator') {
+      return;
+    }
+    rootAttrs.push({ name: attr.name, value: attr.value });
+    seenRootAttrs.add(attr.name);
+  };
+  for (const meta of metas) {
+    for (const attr of (meta.file && meta.file._rootAttrs) || []) addRootAttr(attr);
+  }
+  if (!seenRootAttrs.has('version')) addRootAttr({ name: 'version', value: '1.1' });
+  if (!seenRootAttrs.has('creator')) addRootAttr({ name: 'creator', value: 'TrackFix' });
+
   const merged = {
     namespaceUri: base.file.namespaceUri == null ? null : base.file.namespaceUri,
     type: trackType,
     name: mergedBase + ' (merged)',
-    points: outputPoints
+    points: outputPoints,
+    _rootAttrs: rootAttrs
   };
 
   return {
