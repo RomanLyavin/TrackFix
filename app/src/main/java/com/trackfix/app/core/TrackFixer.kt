@@ -945,6 +945,20 @@ class TrackFixer(
             val firstWp = wpIdx.first()
             val lastWp = wpIdx.last()
             val dir = best.dir
+            // The very first point can be accepted as an anchor, leaving no
+            // leading points to interpolate from the start boundary. For a
+            // one-pass recording of the whole open route align that anchor to
+            // the reference start (or end in reverse) when it is only a short
+            // offset away; otherwise the first ~100 m of the reference is
+            // silently dropped and the result stays shorter than the route.
+            if (!closed && totalD >= total * 0.8 && firstWp == 0) {
+                val startBoundary = if (dir > 0) 0.0 else total
+                val startShift = abs(best.u[firstWp] - startBoundary)
+                if (startShift > 1e-9 && startShift <= max(threshold * 5.0, 100.0)) {
+                    best.u[firstWp] = startBoundary
+                    u[firstWp] = startBoundary
+                }
+            }
             for (w in 0 until wpIdx.size - 1) {
                 val a = wpIdx[w]
                 val b = wpIdx[w + 1]
@@ -1003,9 +1017,19 @@ class TrackFixer(
                 val routeEnd = if (dir > 0) total else 0.0
                 val need = dir * (routeEnd - best.u[lastWp])
                 val expectedRemaining = max(0.0, dtTailAll) * best.v
+                // A frozen-GPS tail keeps growing the recording distance
+                // while coordinates stay at one point. If the recorded tail
+                // distance covers the rest of the route at a plausible speed,
+                // finish at the reference end instead of stopping at the
+                // previous waypoints' average speed (which cut ~600 m off an
+                // 11.7 km route when the tail's first 15 minutes were slower).
+                val tailRecorded = max(0.0, d[n - 1] - d[lastWp]) * baseScale
+                val tailSpeed = if (dtTailAll > 0.2) need / dtTailAll else Double.POSITIVE_INFINITY
+                val reachesEnd = need > 0.0 && tailRecorded >= need * 0.95 &&
+                    tailSpeed <= plausibleSpeed * 1.05
                 targetEnd = when {
                     need <= 0.0 -> best.u[lastWp] + dir * expectedRemaining
-                    expectedRemaining > need * 1.5 -> routeEnd
+                    expectedRemaining > need * 1.5 || reachesEnd -> routeEnd
                     else -> best.u[lastWp] + dir * expectedRemaining
                 }
                 targetEnd = if (dir > 0) min(total, targetEnd) else max(0.0, targetEnd)

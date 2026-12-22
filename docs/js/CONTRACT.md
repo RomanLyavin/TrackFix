@@ -122,6 +122,14 @@ project specification (not a line-by-line port of the old Kotlin code):
   with local-window progress tracking (forward or backward direction). A
   nominal one-pass fallback is used for recordings longer than 1.2× an open
   reference or when GPS support is weak;
+- a one-pass recording of an open route (`totalD >= 0.8 * L`) aligns its very
+  first accepted anchor to the reference start (or end in reverse) when the
+  offset is within `max(5 * threshold, 100)` m, so the reference's first
+  ~100 m is not dropped when the first recorded point is already an anchor;
+- a frozen-GPS tail after the last anchor is laid to the reference end when
+  the recorded tail distance scaled to the reference
+  (`(D_last - D_lastWp) * L / totalD`) covers at least 95% of the remaining
+  distance at a plausible speed; otherwise it is extrapolated as before;
 - long intervals (≥ 15 s and ≥ 30 m along the reference) receive intermediate
   points along the reference at up to one point per second (no invented sensor
   data); `inserted` carries `{ afterIndex, lat, lon, ele, timeMs, segmentIndex }`;

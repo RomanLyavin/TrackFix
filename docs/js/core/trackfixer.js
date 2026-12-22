@@ -876,6 +876,20 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     const firstWp = wpIdx[0];
     const lastWp = wpIdx[wpIdx.length - 1];
     const dir = best.dir ?? 1;
+    // When the very first recorded point is accepted as an anchor, there were
+    // no leading points to interpolate from the start boundary.  For a
+    // one-pass recording of the whole open route, align that first anchor to
+    // the reference start (or end in reverse) if it is only a short offset
+    // away: otherwise the first ~100 m of the reference is silently dropped
+    // and the result stays ~90 m shorter than the reference.
+    if (!closed && totalD >= L * 0.8 && firstWp === 0) {
+      const startBoundary = dir > 0 ? 0.0 : L;
+      const startShift = Math.abs(best.u[firstWp] - startBoundary);
+      if (startShift > 1e-9 && startShift <= Math.max(threshold * 5.0, 100.0)) {
+        best.u[firstWp] = startBoundary;
+        u[firstWp] = startBoundary;
+      }
+    }
     for (let w = 0; w + 1 < wpIdx.length; w++) {
       const a = wpIdx[w];
       const b = wpIdx[w + 1];
@@ -924,8 +938,18 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
       const routeEnd = dir > 0 ? L : 0.0;
       const need = dir * (routeEnd - best.u[lastWp]);
       const expectedRemaining = Math.max(0.0, dtTailAll) * best.v;
+      // A frozen-GPS tail (the recording keeps growing its distance while
+      // the coordinates stay at one point) must be laid out by the recorded
+      // distance too: if it covers the rest of the route at a plausible
+      // speed, the track reaches the reference finish instead of stopping at
+      // the previous waypoint speed average (which cut ~600 m off a 11.7 km
+      // route when the first 15 minutes of the tail were slower).
+      const tailRecorded = Math.max(0.0, D[n - 1] - D[lastWp]) * baseScale;
+      const tailSpeed = dtTailAll > 0.2 ? need / dtTailAll : Infinity;
+      const reachesEnd = need > 0.0 && tailRecorded >= need * 0.95 &&
+        tailSpeed <= plausibleSpeed * 1.05;
       if (need <= 0) targetEnd = best.u[lastWp] + dir * expectedRemaining;
-      else if (expectedRemaining > need * 1.5) targetEnd = routeEnd;
+      else if (expectedRemaining > need * 1.5 || reachesEnd) targetEnd = routeEnd;
       else targetEnd = best.u[lastWp] + dir * expectedRemaining;
       targetEnd = dir > 0 ? Math.min(L, targetEnd) : Math.max(0.0, targetEnd);
     } else {
