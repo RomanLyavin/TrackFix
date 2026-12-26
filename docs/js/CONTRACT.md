@@ -256,12 +256,41 @@ export function roadPreviewPoints(roadPaths): Array<{ lat, lon, segmentIndex }>;
 
 `renderTrackPreview` accepts `options.view = { zoom, panX, panY }` (clamped to 1–8, panning limited to the zoomed frame), scales line width/dashes/markers so the drawing stays readable at any zoom, and draws `dashed: true` layers as a dashed polyline. `roadPreviewPoints` flattens `roadPaths` from `processRoadSnap` into preview points, assigning one `segmentIndex` per road path so unrelated OSM pieces are never connected. In `docs/app.js` the result canvas marked `data-preview-zoom` supports mouse wheel zoom around the cursor, pointer/touch drag panning, toolbar buttons «−»/«+»/«Сброс» and keys `+`/`−`/`0`; when road snapping was used, the road geometry is drawn dashed on top of the fixed track with a legend.
 
-Point-only geometry: no map, tiles or network. Segment breaks become separate
+`preview.js` itself is point-only geometry: no map, tiles or network. Segment breaks become separate
 paths, invalid coordinates are skipped, and long tracks are sampled while
 keeping highlighted points. `highlight` can be a `Set`, an array indexed by
 point position, or a predicate. `layers` are
 `{ points, highlight, color, colorVar, dashed, lineWidth, markers }`; all
 layers of one canvas share a single frame, so before/after pairs are aligned.
+
+## `map-preview.js`
+
+OpenStreetMap result map helpers and canvas renderer used by the web app (no third-party JS library or build step; the page requests standard OSM Carto raster tiles on demand):
+
+```js
+export const MAP_TILE_SIZE = 256;
+export const MAP_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+export const MAP_ATTRIBUTION_URL = 'https://www.openstreetmap.org/copyright';
+export function osmTileUrl(z, x, y): string;
+export function latLonToNorm(lat, lon): { x, y };
+export function normToLatLon(x, y): { lat, lon };
+export function fitMapView(points, width, height, padding = 18): MapView | null;
+export function normalizeMapView(view): MapView;
+export function resetMapView(view): MapView;
+export function mapScreenToNorm(screenX, screenY, view, width, height): { x, y };
+export function mapPointToScreen(point, view, width, height): { x, y };
+export function zoomMapView(view, factor, anchorX, anchorY, width, height): MapView;
+export function panMapView(view, deltaX, deltaY): MapView;
+export function mapViewChanged(view): boolean;
+export function mapZoomPercent(view): number;
+export function projectMapTrack(points, view, width, height, highlight = null): Array<Array<{ x, y, sourceIndex, changed }>>;
+export function visibleMapTiles(view, width, height): Array<{ z, x, y, screenX, screenY, size, url }>;
+export function drawMapFrame(ctx, options): { drawnTiles, tileCount, paths };
+```
+
+`MapView` is normalized Web Mercator `{ zoom, centerX, centerY, fitZoom, fitCenterX, fitCenterY, maxZoom }`: fit zoom is the minimum, max zoom is five levels above fit and capped at 19, `mapZoomPercent` is `100 * 2^(zoom - fitZoom)`. `zoomMapView` treats `factor` as a scale (adds `log2(factor)` levels), keeps the geographical point under the cursor in place and returns the fit view when zooming back to fit; `panMapView` supports dragging only when zoomed in; `visibleMapTiles` picks the nearest integer tile zoom, scales tiles for continuous zoom and wraps X.
+
+`drawMapFrame` fills the background, draws loaded tiles returned by `resolveTile(url)`, then draws layers: white casing, track line, dashed road overlay, changed-point dots, start circle and finish square. The app marks both result canvases (`fix-preview-after`, `merge-preview`) with `data-preview-map`, shows the visible attribution link «© OpenStreetMap contributors» (openstreetmap.org/copyright) over each map, discloses tile loading in the privacy text, caches loaded tiles in memory and schedules redraws when a tile arrives. `bindMapZoom` handles wheel zoom, pointer drag (only when zoomed), keys `+`/`−`/`0`, and toolbar buttons «−»/«+»/«Сброс» (buttons step by one zoom level; wheel ×1.25).
 
 
 ## `core/road-snap.js`

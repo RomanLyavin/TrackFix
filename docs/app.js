@@ -9,6 +9,16 @@ import {
   roadPreviewPoints,
   zoomPreviewView
 } from './js/preview.js?v=1.10.0-preview1';
+import {
+  drawMapFrame,
+  fitMapView,
+  mapViewChanged,
+  mapZoomPercent,
+  normalizeMapView,
+  panMapView,
+  resetMapView,
+  zoomMapView
+} from './js/map-preview.js?v=1.10.0-map1';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -46,6 +56,10 @@ const THEME_KEY = 'trackfix-theme';
 const previews = new Map();
 const previewViews = new WeakMap();
 const previewTokens = new WeakMap();
+const mapViews = new WeakMap();
+const mapTiles = new Map();
+const mapRedrawWaiting = new WeakSet();
+const MAP_TILE_CACHE_LIMIT = 400;
 
 function storedTheme() {
   try {
@@ -68,7 +82,9 @@ function previewPalette() {
     changed: cssVariable('--preview-changed', '#e8a317'),
     start: cssVariable('--preview-start', '#127a55'),
     finish: cssVariable('--preview-finish', '#b3261e'),
-    roads: cssVariable('--preview-roads', '#3f6fb5')
+    roads: cssVariable('--preview-roads', '#3f6fb5'),
+    mapBackground: cssVariable('--map-background', '#e7ebee'),
+    mapHalo: 'rgba(255,255,255,0.92)'
   };
 }
 
@@ -92,6 +108,124 @@ function updatePreviewZoomUi(canvas, view) {
   canvas.classList.toggle('is-zoomed', view.zoom > 1);
 }
 
+function mapFitPoints(layers) {
+  const points = [];
+  for (const layer of layers || []) {
+    if (!layer || !Array.isArray(layer.points)) continue;
+    for (const point of layer.points) points.push(point);
+  }
+  return points;
+}
+
+function mapStateFor(canvas, layers, width, height) {
+  const fit = fitMapView(mapFitPoints(layers), width, height);
+  if (!fit) return null;
+  const existing = mapViews.get(canvas);
+  if (!existing) {
+    const state = { view: fit, touched: false };
+    mapViews.set(canvas, state);
+    return state;
+  }
+  if (!existing.touched) {
+    existing.view = fit;
+    return existing;
+  }
+  // Keep the user's zoom/center across resizes, refreshing the fit baseline.
+  existing.view = normalizeMapView({
+    ...existing.view,
+    fitZoom: fit.fitZoom,
+    fitCenterX: fit.fitCenterX,
+    fitCenterY: fit.fitCenterY,
+    maxZoom: fit.maxZoom
+  });
+  return existing;
+}
+
+function pruneMapTiles() {
+  if (mapTiles.size <= MAP_TILE_CACHE_LIMIT) return;
+  for (const [url, entry] of mapTiles) {
+    if (mapTiles.size <= MAP_TILE_CACHE_LIMIT - 80) break;
+    if (entry.status === 'loading') continue;
+    mapTiles.delete(url);
+  }
+}
+
+function scheduleMapRedraw(canvas) {
+  if (!canvas || mapRedrawWaiting.has(canvas)) return;
+  mapRedrawWaiting.add(canvas);
+  const run = () => {
+    mapRedrawWaiting.delete(canvas);
+    if (previews.has(canvas)) drawPreview(canvas);
+  };
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(run);
+  } else {
+    run();
+  }
+}
+
+function resolveMapTile(canvas, url) {
+  let entry = mapTiles.get(url);
+  if (!entry) {
+    if (typeof Image === 'undefined') return null;
+    const image = new Image();
+    entry = { image, status: 'loading', waiters: new Set() };
+    image.onload = () => {
+      entry.status = 'loaded';
+      mapTiles.delete(url);
+      mapTiles.set(url, entry);
+      const waiters = Array.from(entry.waiters);
+      entry.waiters.clear();
+      waiters.forEach(scheduleMapRedraw);
+    };
+    image.onerror = () => {
+      entry.status = 'error';
+      entry.waiters.clear();
+    };
+    image.decoding = 'async';
+    image.src = url;
+    mapTiles.set(url, entry);
+    pruneMapTiles();
+  }
+  if (entry.status === 'loaded') return entry.image;
+  if (entry.status === 'loading' && canvas) entry.waiters.add(canvas);
+  return null;
+}
+
+function updateMapZoomUi(canvas, view) {
+  if (!canvas) return;
+  const panel = canvas.closest('.preview-panel, .track-preview');
+  const controls = panel && panel.querySelector('[data-preview-controls]');
+  if (!controls) return;
+  const value = controls.querySelector('[data-zoom-value]');
+  if (value) value.textContent = `${mapZoomPercent(view)}%`;
+  const out = controls.querySelector('[data-zoom-action="out"]');
+  const reset = controls.querySelector('[data-zoom-action="reset"]');
+  const zoomed = view.zoom > view.fitZoom + 1e-9;
+  const changed = mapViewChanged(view);
+  if (out) out.disabled = !zoomed;
+  if (reset) reset.disabled = !changed;
+  canvas.classList.toggle('is-zoomed', zoomed);
+}
+
+function drawMapCanvas(canvas, ctx, spec, width, height) {
+  const layers = (spec.layers || []).map((layer) => ({
+    ...layer,
+    color: layer.colorVar ? cssVariable(layer.colorVar, layer.color) : layer.color
+  }));
+  const state = mapStateFor(canvas, layers, width, height);
+  if (!state) return;
+  drawMapFrame(ctx, {
+    width,
+    height,
+    view: state.view,
+    layers,
+    palette: previewPalette(),
+    resolveTile: (url) => resolveMapTile(canvas, url)
+  });
+  updateMapZoomUi(canvas, state.view);
+}
+
 function drawPreview(canvas) {
   const provider = previews.get(canvas);
   if (!provider) return;
@@ -111,6 +245,10 @@ function drawPreview(canvas) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  if (canvas.hasAttribute('data-preview-map')) {
+    drawMapCanvas(canvas, ctx, spec, width, height);
+    return;
+  }
   const layers = spec.layers.map((layer) => ({
     ...layer,
     color: layer.colorVar ? cssVariable(layer.colorVar, layer.color) : layer.color
@@ -137,7 +275,9 @@ function setPreview(canvas, layers, options = {}) {
   const pair = canvas.closest('.preview-pair');
   if (box) box.hidden = false;
   if (pair) pair.hidden = false;
-  if (canvas.hasAttribute('data-preview-zoom')) {
+  if (canvas.hasAttribute('data-preview-map')) {
+    mapViews.delete(canvas);
+  } else if (canvas.hasAttribute('data-preview-zoom')) {
     previewViews.set(canvas, { zoom: 1, panX: 0, panY: 0 });
   } else {
     previewViews.delete(canvas);
@@ -151,6 +291,7 @@ function clearPreview(canvas) {
   if (!canvas) return;
   previews.delete(canvas);
   previewViews.delete(canvas);
+  mapViews.delete(canvas);
   setPreviewMeta(canvas, []);
   const box = canvas.closest('.track-preview');
   if (box) box.hidden = true;
@@ -167,6 +308,7 @@ function hidePreviewPair(id) {
   $$('canvas', pair).forEach((canvas) => {
     previews.delete(canvas);
     previewViews.delete(canvas);
+    mapViews.delete(canvas);
   });
 }
 
@@ -257,9 +399,116 @@ async function setFilePreview(canvas, file, reference = false) {
   }
 }
 
+function bindMapZoom(canvas) {
+  let drag = null;
+
+  const measure = () => {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      width: rect.width || canvas.clientWidth,
+      height: rect.height || canvas.clientHeight
+    };
+  };
+  const currentEntry = () => {
+    if (!previews.has(canvas)) return null;
+    const { width, height } = measure();
+    if (width < 2 || height < 2) return null;
+    let entry = mapViews.get(canvas);
+    if (!entry) {
+      drawPreview(canvas);
+      entry = mapViews.get(canvas);
+    }
+    return entry ? { entry, width, height } : null;
+  };
+  const apply = (view) => {
+    mapViews.set(canvas, { view, touched: mapViewChanged(view) });
+    drawPreview(canvas);
+  };
+  const zoomAt = (factor, anchorX, anchorY) => {
+    const current = currentEntry();
+    if (!current) return;
+    apply(zoomMapView(current.entry.view, factor, anchorX, anchorY, current.width, current.height));
+  };
+  const zoomCenter = (factor) => {
+    const { width, height } = measure();
+    zoomAt(factor, width / 2, height / 2);
+  };
+  const reset = () => {
+    const current = currentEntry();
+    if (!current) return;
+    mapViews.set(canvas, { view: resetMapView(current.entry.view), touched: false });
+    drawPreview(canvas);
+  };
+
+  canvas.addEventListener('wheel', (event) => {
+    if (!previews.has(canvas)) return;
+    event.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    zoomAt(event.deltaY < 0 ? 1.25 : 0.8, event.clientX - rect.left, event.clientY - rect.top);
+  }, { passive: false });
+
+  canvas.addEventListener('pointerdown', (event) => {
+    if (!previews.has(canvas)) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const entry = mapViews.get(canvas);
+    if (!entry) return;
+    const view = normalizeMapView(entry.view);
+    if (view.zoom <= view.fitZoom + 1e-9) return;
+    drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, view };
+    try { canvas.setPointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+    canvas.classList.add('is-dragging');
+    event.preventDefault();
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const { width, height } = measure();
+    if (width < 2 || height < 2) return;
+    apply(panMapView(drag.view, event.clientX - drag.x, event.clientY - drag.y));
+  });
+  const endDrag = (event) => {
+    if (!drag || (event.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
+    try { canvas.releasePointerCapture(drag.pointerId); } catch (error) { /* ignore */ }
+    drag = null;
+    canvas.classList.remove('is-dragging');
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  canvas.addEventListener('keydown', (event) => {
+    if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      zoomCenter(1.5);
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      zoomCenter(1 / 1.5);
+    } else if (event.key === '0') {
+      event.preventDefault();
+      reset();
+    }
+  });
+
+  const panel = canvas.closest('.preview-panel, .track-preview');
+  const controls = panel && panel.querySelector('[data-preview-controls]');
+  if (controls) {
+    controls.addEventListener('click', (event) => {
+      const target = event.target && typeof event.target.closest === 'function'
+        ? event.target.closest('[data-zoom-action]')
+        : null;
+      if (!target || target.disabled) return;
+      if (target.dataset.zoomAction === 'in') zoomCenter(2);
+      else if (target.dataset.zoomAction === 'out') zoomCenter(0.5);
+      else if (target.dataset.zoomAction === 'reset') reset();
+    });
+  }
+}
+
 function bindPreviewZoom(canvas) {
   if (!canvas || canvas.dataset.zoomBound === '1') return;
   canvas.dataset.zoomBound = '1';
+  if (canvas.hasAttribute('data-preview-map')) {
+    bindMapZoom(canvas);
+    return;
+  }
   const panel = canvas.closest('.preview-panel');
   const controls = panel && panel.querySelector('[data-preview-controls]');
   let drag = null;

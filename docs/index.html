@@ -340,17 +340,20 @@
             <canvas data-preview="fix-preview-before" aria-hidden="true"></canvas>
             <span class="preview-meta" hidden></span>
           </div>
-          <div class="preview-panel">
+          <div class="preview-panel preview-panel-map">
             <span class="preview-caption">Исправленный трек</span>
-            <canvas data-preview="fix-preview-after" data-preview-zoom tabindex="0" role="img"
-              aria-label="График результата: колесо мыши или кнопки для масштаба, перетаскивание для перемещения"
-              aria-describedby="fix-preview-zoom-hint"></canvas>
+            <div class="map-frame">
+              <canvas data-preview="fix-preview-after" data-preview-map data-preview-zoom tabindex="0" role="img"
+                aria-label="Карта исправленного трека на OpenStreetMap: колесо мыши или кнопки для масштаба, перетаскивание для перемещения"
+                aria-describedby="fix-preview-zoom-hint"></canvas>
+              <span class="map-attribution" data-map-attribution><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></span>
+            </div>
             <div class="preview-toolbar" data-preview-controls>
               <button type="button" class="preview-zoom-btn" data-zoom-action="out" aria-label="Уменьшить масштаб">−</button>
               <span class="preview-zoom-value" data-zoom-value aria-live="polite">100%</span>
               <button type="button" class="preview-zoom-btn" data-zoom-action="in" aria-label="Увеличить масштаб">+</button>
               <button type="button" class="preview-zoom-btn" data-zoom-action="reset">Сброс</button>
-              <span class="preview-zoom-hint" id="fix-preview-zoom-hint">Колесо — масштаб, перетаскивание — сдвиг</span>
+              <span class="preview-zoom-hint" id="fix-preview-zoom-hint">Колесо — масштаб карты, перетаскивание — сдвиг</span>
             </div>
             <span class="preview-legend" data-preview-legend hidden>Пунктир — используемые дороги и тропинки OpenStreetMap</span>
             <span class="preview-meta" hidden></span>
@@ -382,9 +385,21 @@
           <button type="button" class="btn btn-outline" id="merge-download" disabled>Сохранить GPX</button>
         </div>
         <div class="result" id="merge-result" hidden></div>
-        <div class="track-preview" id="merge-preview" hidden>
+        <div class="track-preview track-preview-map" id="merge-preview" hidden>
           <span class="preview-caption">Общий трек</span>
-          <canvas data-preview="merge-preview" aria-hidden="true"></canvas>
+          <div class="map-frame">
+            <canvas data-preview="merge-preview" data-preview-map data-preview-zoom tabindex="0" role="img"
+              aria-label="Карта объединённого трека на OpenStreetMap: колесо мыши или кнопки для масштаба, перетаскивание для перемещения"
+              aria-describedby="merge-preview-zoom-hint"></canvas>
+            <span class="map-attribution" data-map-attribution><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></span>
+          </div>
+          <div class="preview-toolbar" data-preview-controls>
+            <button type="button" class="preview-zoom-btn" data-zoom-action="out" aria-label="Уменьшить масштаб">−</button>
+            <span class="preview-zoom-value" data-zoom-value aria-live="polite">100%</span>
+            <button type="button" class="preview-zoom-btn" data-zoom-action="in" aria-label="Увеличить масштаб">+</button>
+            <button type="button" class="preview-zoom-btn" data-zoom-action="reset">Сброс</button>
+            <span class="preview-zoom-hint" id="merge-preview-zoom-hint">Колесо — масштаб карты, перетаскивание — сдвиг</span>
+          </div>
           <span class="preview-meta" hidden></span>
         </div>
       </section>
@@ -464,7 +479,7 @@
       <span class="privacy-icon">✓</span>
       <div>
         <strong>Ваши файлы остаются у вас</strong>
-        <p>Все вычисления выполняются в браузере. Интернет нужен только для загрузки самой страницы и переходов по ссылкам поддержки, телеграм-чата и канала обновлений. Если включить привязку к дорогам OSM, координаты трека будут отправлены в сервис FOSSGIS (Valhalla) для сопоставления с картой — перед первым запросом приложение попросит подтверждение.</p>
+        <p>Все вычисления выполняются в браузере. Интернет нужен для загрузки самой страницы, переходов по ссылкам поддержки, telegram-чата и канала обновлений, а также для показа карты результата: плитки OpenStreetMap загружаются с tile.openstreetmap.org (координаты трека в запросе не передаются). Если включить привязку к дорогам OSM, координаты трека будут отправлены в сервис FOSSGIS (Valhalla) для сопоставления с картой — перед первым запросом приложение попросит подтверждение.</p>
       </div>
     </section>
 
@@ -594,7 +609,7 @@
       <button type="button" class="btn btn-outline" data-open="bug-report" data-bug-report-text="button"></button>
       <p>При разработке использована ИИ-модель OpenCode.</p>
       <p><a href="mailto:lyrv@t-inform.ru">Почта: lyrv@t-inform.ru</a></p>
-      <p class="hint">Все вычисления выполняются на устройстве. Интернет нужен только для перехода по ссылкам поддержки, телеграм-чата и канала обновлений. При включённой привязке к дорогам OSM координаты трека отправляются на сервис картографирования FOSSGIS (Valhalla, Германия) для сопоставления с картой; сервис может сохранять запросы в технических логах.</p>
+      <p class="hint">Все вычисления выполняются на устройстве. Интернет нужен для перехода по ссылкам поддержки, telegram-чата и канала обновлений и для показа карты результата: плитки OpenStreetMap загружаются с tile.openstreetmap.org (координаты трека в запросе не передаются). При включённой привязке к дорогам OSM координаты трека отправляются на сервис картографирования FOSSGIS (Valhalla, Германия) для сопоставления с картой; сервис может сохранять запросы в технических логах.</p>
       <p class="hint">Данные карты: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). Неточная дорога/тропинка? <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">Сообщить в OpenStreetMap</a>.</p>
     </div>
   </dialog>
@@ -622,7 +637,7 @@
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <script type="module" src="app.js?v=1.10.0-preview1"></script>
+  <script type="module" src="app.js?v=1.10.0-map1"></script>
   <script src="js/trackfix-analytics.js" defer></script>
 </body>
 </html>
