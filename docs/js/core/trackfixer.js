@@ -140,7 +140,10 @@ function deviationFromReference(reference, lat, lon, inserted, searchRadius) {
   return { maximum, capped };
 }
 
-function makeResult(lat, lon, ele, coordinateChanged, elevationFilled, stats, warnings, inserted = []) {
+function makeResult(
+  lat, lon, ele, coordinateChanged, elevationFilled, stats, warnings,
+  inserted = [], segmentBreaks = []
+) {
   return {
     lat,
     lon,
@@ -149,7 +152,8 @@ function makeResult(lat, lon, ele, coordinateChanged, elevationFilled, stats, wa
     elevationFilled,
     stats,
     warnings: Array.from(warnings),
-    inserted
+    inserted,
+    segmentBreaks
   };
 }
 
@@ -163,8 +167,18 @@ function distanceOfArrays(lat, lon) {
   return total;
 }
 
-function distanceWithInserted(lat, lon, inserted) {
-  if (!inserted || inserted.length === 0) return distanceOfArrays(lat, lon);
+function distanceWithInserted(lat, lon, inserted, segments = null) {
+  if (!inserted || inserted.length === 0) {
+    if (!segments) return distanceOfArrays(lat, lon);
+    let total = 0.0;
+    for (let index = 1; index < lat.length; index++) {
+      if (segments[index] !== segments[index - 1]) continue;
+      if (!validCoordinate(lat[index - 1], lon[index - 1]) ||
+          !validCoordinate(lat[index], lon[index])) continue;
+      total += Geo.distanceMeters(lat[index - 1], lon[index - 1], lat[index], lon[index]);
+    }
+    return total;
+  }
   const byIndex = new Map();
   for (const entry of inserted) {
     if (!byIndex.has(entry.afterIndex)) byIndex.set(entry.afterIndex, []);
@@ -172,15 +186,20 @@ function distanceWithInserted(lat, lon, inserted) {
   }
   const allLat = [];
   const allLon = [];
+  const allSegments = segments ? [] : null;
   for (let index = 0; index < lat.length; index++) {
     allLat.push(lat[index]);
     allLon.push(lon[index]);
+    if (allSegments) allSegments.push(segments[index]);
     for (const entry of byIndex.get(index) || []) {
       allLat.push(entry.lat);
       allLon.push(entry.lon);
+      if (allSegments) {
+        allSegments.push(entry.segmentIndex ?? segments[index] ?? 0);
+      }
     }
   }
-  return distanceOfArrays(allLat, allLon);
+  return distanceWithInserted(allLat, allLon, [], allSegments);
 }
 
 function maxConsecutiveDistance(lat, lon, valid) {
@@ -471,8 +490,14 @@ function derivedDistancePrefix(points, limit) {
  * per recorded second at most, timestamps interpolated linearly, no invented
  * sensor data.
  */
-function buildGapPoints(points, progress, sampleAt, fillElevation, skipGapAfter = null) {
+function buildGapPoints(
+  points, progress, sampleAt, fillElevation, skipGapAfter = null, allowFill = true
+) {
   const inserted = [];
+  // A track with sensor readings (speed/cadence/power/heart rate) must not
+  // get invented sensor-less sections: a gap between records has no readings
+  // and is left empty instead of being filled with synthetic points.
+  if (!allowFill) return inserted;
   for (let i = 1; i < points.length; i++) {
     const dt = secondsBetween(points[i - 1].timeMs, points[i].timeMs);
     if (dt === null || dt < 15.0) continue;
@@ -543,6 +568,21 @@ function maxAllowedSpeedMetersPerSecond(cycling) {
  * median (±10 s) to count.  The result is the "the repaired track must not be
  * much faster than this" reference for the speed-repair pass.
  */
+function sensorReadingsCoverage(points) {
+  let timed = 0;
+  let withReading = 0;
+  for (let i = 0; i < points.length; i++) {
+    const point = points[i];
+    if (!finite(point.timeMs)) continue;
+    timed++;
+    const hasReading =
+      (finite(point.speed) && point.speed >= 0) ||
+      finite(point.cadence) || finite(point.power) || finite(point.hr);
+    if (hasReading) withReading++;
+  }
+  return timed >= 10 && withReading >= timed * 0.5;
+}
+
 function robustSensorMaxSpeed(points) {
   const samples = [];
   let timed = 0;
@@ -1159,6 +1199,82 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     }
   }
 
+  // Re-lay each corrected block along the reference with the speed profile
+  // from the track's speed sensor.  The block starts and ends where the
+  // source deviates from the reference by more than the threshold.  Its
+  // sensor distance x (integrated speed over the block) is compared with the
+  // reference sub-path length y: when x and y are close (within 12%), the
+  // block is driven along the reference at the recorded speeds instead of
+  // the uniform average interpolation computed above.  A large mismatch
+  // (detour, shortcut, wrong branch) keeps the previous average behaviour.
+  if (sensorMaxSpeed !== null && n > 2) {
+    const willCorrect = new Array(n).fill(false);
+    for (let i = 0; i < n; i++) {
+      if (!valid[i] || frozen[i]) { willCorrect[i] = true; continue; }
+      if (!finite(u[i])) continue;
+      const vtx = sampleRoute(route, u[i], closed);
+      if (!vtx || !validCoordinate(vtx.lat, vtx.lon)) continue;
+      const dist = Geo.distanceMeters(input[i].lat, input[i].lon, vtx.lat, vtx.lon);
+      if (dist <= threshold + 1e-6) continue;
+      const local = projectNear(
+        route, u[i], input[i].lat, input[i].lon, Math.max(threshold, 30.0)
+      );
+      if (local && local.distance <= threshold + 1e-6) continue;
+      willCorrect[i] = true;
+    }
+    const speedAt = (index) => {
+      const speed = input[index].speed;
+      if (!finite(speed) || speed < 0) return null;
+      return Math.min(speed, smoothLimit);
+    };
+    const maxStepSeconds = 10.0;
+    const tolerance = 0.12;
+    let i = 0;
+    while (i < n) {
+      if (!willCorrect[i]) { i++; continue; }
+      const a = i;
+      let b = i;
+      while (b + 1 < n && willCorrect[b + 1]) {
+        const dtNext = secondsBetween(input[b].timeMs, input[b + 1].timeMs);
+        if (dtNext === null || dtNext <= 0 || dtNext > maxStepSeconds) break;
+        b++;
+      }
+      if (b > a && finite(input[a].timeMs) && finite(input[b].timeMs) &&
+          finite(u[a]) && finite(u[b])) {
+        const du = u[b] - u[a];
+        const y = Math.abs(du);
+        if (y > Math.max(threshold, 1.0)) {
+          const steps = new Array(b - a + 1).fill(0.0);
+          let x = 0.0;
+          let sensorOk = true;
+          for (let k = a + 1; k <= b; k++) {
+            const dt = secondsBetween(input[k - 1].timeMs, input[k].timeMs);
+            if (dt === null || !(dt > 0) || dt > maxStepSeconds) { sensorOk = false; break; }
+            const s1 = speedAt(k - 1);
+            const s2 = speedAt(k);
+            if (s1 === null && s2 === null) { sensorOk = false; break; }
+            const speed = s1 !== null && s2 !== null ? (s1 + s2) / 2 : (s1 !== null ? s1 : s2);
+            const step = speed * dt;
+            steps[k - a] = step;
+            x += step;
+          }
+          if (sensorOk && x > 0 && Math.abs(x - y) / y <= tolerance) {
+            const dirSign = du >= 0 ? 1 : -1;
+            const scale = y / x;
+            let cum = 0.0;
+            const startU = u[a];
+            for (let k = a + 1; k <= b; k++) {
+              cum += steps[k - a];
+              u[k] = startU + dirSign * Math.min(y, cum * scale);
+            }
+            u[b] = startU + dirSign * y;
+          }
+        }
+      }
+      i = b + 1;
+    }
+  }
+
   // Replace coordinates only where the source point differs from the
   // reference sample (or has no GPS).  Everything else stays untouched.
   const outLat = input.map((p) => p.lat);
@@ -1219,9 +1335,29 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     i = end;
   }
 
+  const hasSensorReadings = sensorReadingsCoverage(input);
+  // Unrecorded gaps of a sensor-bearing track are removed: no synthetic
+  // points are inserted, and the output track is split into separate
+  // segments so consumers do not draw a straight chord across the gap.
+  const gapBreaks = [];
+  let statsSegments = null;
+  if (hasSensorReadings) {
+    statsSegments = new Array(n);
+    let shift = 0;
+    for (let i = 0; i < n; i++) {
+      if (i > 0) {
+        const dtGap = secondsBetween(input[i - 1].timeMs, input[i].timeMs);
+        if (dtGap !== null && dtGap >= 15.0) {
+          shift++;
+          gapBreaks.push(i);
+        }
+      }
+      statsSegments[i] = (input[i].segmentIndex ?? 0) + shift;
+    }
+  }
   const inserted = buildGapPoints(
     input, u, (value) => sampleRoute(route, value, closed), fillElevation,
-    settings.skipGapAfter
+    settings.skipGapAfter, !hasSensorReadings
   );
 
   // Speed repair ("размазать" a fast interval over slower neighbours):
@@ -1373,13 +1509,14 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
       maxDeviationAfterCapped: afterDeviation.capped,
       maxJumpBefore,
       distanceBefore,
-      distanceAfter: distanceWithInserted(outLat, outLon, inserted),
+      distanceAfter: distanceWithInserted(outLat, outLon, inserted, statsSegments),
       speedLimit: speedLimitStats,
       reconstructedCoordinates: hasAnyCoordinate ? 0 : changedTotal,
       insertedPoints: inserted.length
     }),
     warnings,
-    inserted
+    inserted,
+    gapBreaks
   );
 }
 

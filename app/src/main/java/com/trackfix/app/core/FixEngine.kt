@@ -156,11 +156,12 @@ object FixEngine {
         ).fix(points)
         GpxCodec.applyFixes(source, result)
         GpxCodec.applyInsertedPoints(source, result.inserted)
+        GpxCodec.applySegmentBreaks(source, result.segmentBreaks)
         // A cumulative <distance> describes the original geometry. Once any
         // coordinate changes (or a gap is filled with new points), keeping it
         // makes Strava and similar services trust a stale number.
         val coordinatesChanged = result.coordinateChanged.count { it } > 0
-        if (coordinatesChanged || result.inserted.isNotEmpty()) {
+        if (coordinatesChanged || result.inserted.isNotEmpty() || result.segmentBreaks.isNotEmpty()) {
             GpxCodec.removeDistanceExtensions(source)
         }
         val output = GpxCodec.serialize(source)
@@ -339,8 +340,9 @@ object FixEngine {
         ).fix(prepared.points)
         GpxCodec.applyFixes(prepared.source, result)
         GpxCodec.applyInsertedPoints(prepared.source, result.inserted)
+        GpxCodec.applySegmentBreaks(prepared.source, result.segmentBreaks)
         val coordinatesChanged = result.coordinateChanged.any { it }
-        if (coordinatesChanged || result.inserted.isNotEmpty()) {
+        if (coordinatesChanged || result.inserted.isNotEmpty() || result.segmentBreaks.isNotEmpty()) {
             GpxCodec.removeDistanceExtensions(prepared.source)
         }
         val output = GpxCodec.serialize(prepared.source)

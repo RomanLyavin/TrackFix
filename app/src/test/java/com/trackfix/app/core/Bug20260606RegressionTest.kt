@@ -132,9 +132,59 @@ class Bug20260606RegressionTest {
                 "pauses=$detectPauses 07:13-07:15 output shifted ${maxShift} m from source",
                 maxShift < 15.0
             )
+            // The unrecorded 05:23:25-05:32:58 section (no readings at all)
+            // is removed instead of being filled with sensor-less points.
+            assertTrue(
+                "pauses=$detectPauses inserted ${result.stats.insertedPoints}",
+                result.stats.insertedPoints == 0
+            )
+            assertTrue(
+                "pauses=$detectPauses total ${result.stats.totalPoints}",
+                result.stats.totalPoints == source.points.size - result.stats.pausePointsExcluded
+            )
+            val removedFrom = Instant.parse("2026-06-06T02:23:26Z")
+            val removedTo = Instant.parse("2026-06-06T02:32:57Z")
+            assertTrue(
+                "pauses=$detectPauses a point exists inside the unrecorded 05:23-05:32 section",
+                output.points.none { p ->
+                    val t = p.time
+                    t != null && !t.isBefore(removedFrom) && !t.isAfter(removedTo)
+                }
+            )
             assertTrue(
                 "pauses=$detectPauses distance ${result.stats.distanceAfter}",
-                result.stats.distanceAfter > 54000.0 && result.stats.distanceAfter < 57000.0
+                result.stats.distanceAfter > 51000.0 && result.stats.distanceAfter < 57000.0
+            )
+
+            // Corrected blocks with a reliable speed sensor follow the
+            // recorded speed profile instead of the average:
+            // 06:23:10-06:31:57 matches the reference within 10%.
+            val blockFrom = Instant.parse("2026-06-06T03:23:10Z")
+            val blockTo = Instant.parse("2026-06-06T03:31:57Z")
+            val outputByTime = output.points.associateBy { it.time }
+            var pairs = 0
+            var ratioSum = 0.0
+            for (i in 1 until source.points.size) {
+                val a = source.points[i - 1]
+                val b = source.points[i]
+                val ta = b.time ?: continue
+                if (ta.isBefore(blockFrom) || ta.isAfter(blockTo)) continue
+                val oa = outputByTime[a.time] ?: continue
+                val ob = outputByTime[b.time] ?: continue
+                if (oa.lat == null || oa.lon == null || ob.lat == null || ob.lon == null) continue
+                val dt = (b.time!!.toEpochMilli() - a.time!!.toEpochMilli()) / 1000.0
+                if (dt <= 0.0) continue
+                val speedOut = Geo.distanceMeters(oa.lat!!, oa.lon!!, ob.lat!!, ob.lon!!) / dt
+                val speedSensor = ((a.speedMetersPerSecond ?: 0.0) + (b.speedMetersPerSecond ?: 0.0)) / 2.0
+                if (speedSensor <= 0.5) continue
+                pairs++
+                ratioSum += speedOut / speedSensor
+            }
+            assertTrue("pauses=$detectPauses profile pairs $pairs", pairs > 400)
+            val profileRatio = ratioSum / pairs
+            assertTrue(
+                "pauses=$detectPauses sensor profile ratio $profileRatio",
+                profileRatio > 1.02 && profileRatio < 1.13
             )
         }
     }

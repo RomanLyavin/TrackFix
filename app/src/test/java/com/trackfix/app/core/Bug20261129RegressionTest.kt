@@ -61,18 +61,36 @@ class Bug20261129RegressionTest {
     }
 
     @Test
-    fun normalRepairKeepsTheRecordedDistance() {
+    fun normalRepairRemovesUnrecordedGapsInsteadOfInventingPoints() {
         val sourceTimes = GpxCodec.parse(resource("bug_20261129_source.gpx"))
             .points.mapNotNull { it.time }
         val result = repair(followReference = false)
         val output = GpxCodec.parse(result.outputBytes)
 
-        assertEquals(5270 + result.stats.insertedPoints, result.stats.totalPoints)
+        // A sensor-bearing track must not get synthetic sensor-less points:
+        // unrecorded gaps are removed and the output is split into segments.
+        assertEquals(0, result.stats.insertedPoints)
+        assertEquals(5270, result.stats.totalPoints)
         assertEquals(result.stats.totalPoints, output.points.size)
         assertPreservedTimes(sourceTimes, output)
-        assertTrue("normal distance ${result.stats.distanceAfter} stays close to reference",
-            result.stats.distanceAfter >= result.referenceLengthMeters * 0.9 &&
-                result.stats.distanceAfter <= result.referenceLengthMeters * 1.1)
+        assertTrue(
+            "gaps split the track into segments",
+            output.points.map { it.segmentIndex }.distinct().size > 1
+        )
+        var segmentDistance = 0.0
+        for (index in 1 until output.points.size) {
+            val previous = output.points[index - 1]
+            val current = output.points[index]
+            if (previous.segmentIndex != current.segmentIndex) continue
+            segmentDistance += Geo.distanceMeters(
+                previous.lat!!, previous.lon!!, current.lat!!, current.lon!!
+            )
+        }
+        assertEquals(result.stats.distanceAfter, segmentDistance, 1.0)
+        assertTrue(
+            "normal distance ${result.stats.distanceAfter} excludes removed gaps",
+            result.stats.distanceAfter < result.referenceLengthMeters * 0.8
+        )
         assertSpeedsWithin45(output)
     }
 
@@ -93,6 +111,7 @@ class Bug20261129RegressionTest {
         for (index in 1 until output.points.size) {
             val previous = output.points[index - 1]
             val current = output.points[index]
+            if (previous.segmentIndex != current.segmentIndex) continue
             val seconds = SourceDistance.secondsBetween(previous.time, current.time) ?: continue
             if (seconds <= 0.0) continue
             val meters = Geo.distanceMeters(previous.lat!!, previous.lon!!, current.lat!!, current.lon!!)

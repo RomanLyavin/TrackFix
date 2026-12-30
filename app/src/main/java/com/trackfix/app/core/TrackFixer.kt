@@ -65,7 +65,8 @@ class FixResult(
     val elevationFilled: BooleanArray,
     val stats: FixStats,
     val warnings: Set<FixWarning>,
-    val inserted: List<InsertedPoint> = emptyList()
+    val inserted: List<InsertedPoint> = emptyList(),
+    val segmentBreaks: List<Int> = emptyList()
 )
 
 private data class Route(
@@ -339,34 +340,29 @@ class TrackFixer(
     private fun distanceWithInserted(
         lat: Array<Double?>,
         lon: Array<Double?>,
-        inserted: List<InsertedPoint>
+        inserted: List<InsertedPoint>,
+        segments: IntArray? = null
     ): Double {
-        if (inserted.isEmpty()) {
-            var total = 0.0
-            for (i in 1 until lat.size) {
-                val aLat = lat[i - 1] ?: continue
-                val aLon = lon[i - 1] ?: continue
-                val bLat = lat[i] ?: continue
-                val bLon = lon[i] ?: continue
-                total += Geo.distanceMeters(aLat, aLon, bLat, bLon)
-            }
-            return total
-        }
         val byAfter = inserted.groupBy { it.afterIndex }
         var total = 0.0
         var prevLat: Double? = null
         var prevLon: Double? = null
-        fun addPoint(pLat: Double?, pLon: Double?) {
+        var prevSegment: Int? = null
+        fun addPoint(pLat: Double?, pLon: Double?, pSegment: Int) {
             if (pLat == null || pLon == null) return
             val aLat = prevLat
             val aLon = prevLon
-            if (aLat != null && aLon != null) total += Geo.distanceMeters(aLat, aLon, pLat, pLon)
+            if (aLat != null && aLon != null && (segments == null || prevSegment == pSegment)) {
+                total += Geo.distanceMeters(aLat, aLon, pLat, pLon)
+            }
             prevLat = pLat
             prevLon = pLon
+            prevSegment = pSegment
         }
         for (i in lat.indices) {
-            addPoint(lat[i], lon[i])
-            byAfter[i]?.forEach { addPoint(it.lat, it.lon) }
+            val segment = segments?.get(i) ?: 0
+            addPoint(lat[i], lon[i], segment)
+            byAfter[i]?.forEach { addPoint(it.lat, it.lon, segment) }
         }
         return total
     }
@@ -488,6 +484,20 @@ class TrackFixer(
      * speed median (±10 s) to count.  The result is the "repaired intervals
      * must not be much faster than this" reference for the speed-repair pass.
      */
+    private fun sensorReadingsCoverage(points: List<TrackPoint>): Boolean {
+        var timed = 0
+        var withReading = 0
+        for (point in points) {
+            timeMs(point) ?: continue
+            timed++
+            val speed = point.speedMetersPerSecond
+            val hasReading = (speed != null && speed.isFinite() && speed >= 0.0) ||
+                point.cadence != null
+            if (hasReading) withReading++
+        }
+        return timed >= 10 && withReading >= timed * 0.5
+    }
+
     private fun robustSensorMaxSpeed(points: List<TrackPoint>): Double? {
         val samples = ArrayList<Pair<Long, Double>>()
         var timed = 0
@@ -520,9 +530,13 @@ class TrackFixer(
         points: List<TrackPoint>,
         progress: DoubleArray,
         fillElevation: Boolean,
+        allowFill: Boolean = true,
         sampleAt: (Double) -> RefVertex?
     ): List<GapPoint> {
         val inserted = ArrayList<GapPoint>()
+        // A track with sensor readings must not get invented sensor-less
+        // sections: a gap between records has no readings and is left empty.
+        if (!allowFill) return inserted
         for (i in 1 until points.size) {
             val prev = points[i - 1]
             val current = points[i]
@@ -537,8 +551,9 @@ class TrackFixer(
             // along the road are already fine; fill a cross-segment gap when
             // it is long and the reference really detours between its ends
             // (a straight chord would cut the loop — the "hypotenuse").
+            val segmentChanged = prev.segmentIndex != current.segmentIndex
             var detourFill = false
-            if (prev.segmentIndex != current.segmentIndex) {
+            if (segmentChanged) {
                 if (dt < 60.0) continue
                 val startVertex = sampleAt(progress[i - 1]) ?: continue
                 val endVertex = sampleAt(progress[i]) ?: continue
@@ -1261,6 +1276,103 @@ class TrackFixer(
             }
         }
 
+        // Re-lay each corrected block along the reference with the speed
+        // profile from the track's speed sensor. The block starts and ends
+        // where the source deviates from the reference by more than the
+        // threshold. Its sensor distance x (integrated speed over the block)
+        // is compared with the reference sub-path length y: when x and y are
+        // close (within 12%), the block is driven along the reference at the
+        // recorded speeds instead of the uniform average interpolation. A
+        // large mismatch keeps the previous average behaviour.
+        if (sensorMaxSpeed != null && n > 2) {
+            val willCorrect = BooleanArray(n)
+            for (i in 0 until n) {
+                if (!valid[i] || frozen[i]) {
+                    willCorrect[i] = true
+                    continue
+                }
+                if (u[i].isNaN()) continue
+                val vtx = sampleRoute(route, u[i], closed) ?: continue
+                if (!Geo.isValidCoordinate(vtx.lat, vtx.lon)) continue
+                val dist = Geo.distanceMeters(input[i].lat!!, input[i].lon!!, vtx.lat, vtx.lon)
+                if (dist <= threshold + 1e-6) continue
+                val local = projectNear(
+                    route, u[i], input[i].lat!!, input[i].lon!!, max(threshold, 30.0)
+                )
+                if (local != null && local.distance <= threshold + 1e-6) continue
+                willCorrect[i] = true
+            }
+            fun sensorSpeedAt(index: Int): Double? {
+                val speed = input[index].speedMetersPerSecond ?: return null
+                if (!speed.isFinite() || speed < 0.0) return null
+                return min(speed, smoothLimit)
+            }
+            val maxStepSeconds = 10.0
+            val tolerance = 0.12
+            var i = 0
+            while (i < n) {
+                if (!willCorrect[i]) {
+                    i++
+                    continue
+                }
+                val a = i
+                var b = i
+                while (b + 1 < n && willCorrect[b + 1]) {
+                    val t0 = timeMs(input[b]) ?: break
+                    val t1 = timeMs(input[b + 1]) ?: break
+                    val dtNext = (t1 - t0) / 1000.0
+                    if (dtNext <= 0.0 || dtNext > maxStepSeconds) break
+                    b++
+                }
+                val ta = timeMs(input[a])
+                val tb = timeMs(input[b])
+                if (b > a && ta != null && tb != null && !u[a].isNaN() && !u[b].isNaN()) {
+                    val du = u[b] - u[a]
+                    val y = abs(du)
+                    if (y > max(threshold, 1.0)) {
+                        val steps = DoubleArray(b - a + 1)
+                        var x = 0.0
+                        var sensorOk = true
+                        for (k in a + 1..b) {
+                            val tk0 = timeMs(input[k - 1])
+                            val tk1 = timeMs(input[k])
+                            if (tk0 == null || tk1 == null) {
+                                sensorOk = false
+                                break
+                            }
+                            val dt = (tk1 - tk0) / 1000.0
+                            if (dt <= 0.0 || dt > maxStepSeconds) {
+                                sensorOk = false
+                                break
+                            }
+                            val s1 = sensorSpeedAt(k - 1)
+                            val s2 = sensorSpeedAt(k)
+                            if (s1 == null && s2 == null) {
+                                sensorOk = false
+                                break
+                            }
+                            val speed = if (s1 != null && s2 != null) (s1 + s2) / 2.0 else (s1 ?: s2!!)
+                            val step = speed * dt
+                            steps[k - a] = step
+                            x += step
+                        }
+                        if (sensorOk && x > 0.0 && abs(x - y) / y <= tolerance) {
+                            val dirSign = if (du >= 0.0) 1.0 else -1.0
+                            val scale = y / x
+                            var cum = 0.0
+                            val startU = u[a]
+                            for (k in a + 1..b) {
+                                cum += steps[k - a]
+                                u[k] = startU + dirSign * min(y, cum * scale)
+                            }
+                            u[b] = startU + dirSign * y
+                        }
+                    }
+                }
+                i = b + 1
+            }
+        }
+
         // Replace coordinates only where the source point differs from the
         // reference sample (or has no GPS).
         val replacedValid = BooleanArray(n)
@@ -1305,7 +1417,32 @@ class TrackFixer(
             blockStart = blockEnd + 1
         }
 
-        val inserted = buildGapPoints(input, u, fillElevation) { sampleRoute(route, it, closed) }
+        val hasSensorReadings = sensorReadingsCoverage(input)
+        // Unrecorded gaps of a sensor-bearing track are removed: no synthetic
+        // points are inserted, and the output track is split into separate
+        // segments so consumers do not draw a straight chord across the gap.
+        val gapBreaks = ArrayList<Int>()
+        var statsSegments: IntArray? = null
+        if (hasSensorReadings) {
+            val segments = IntArray(n)
+            var shift = 0
+            for (i in 0 until n) {
+                if (i > 0) {
+                    val t0 = timeMs(input[i - 1])
+                    val t1 = timeMs(input[i])
+                    val dtGap = if (t0 != null && t1 != null) (t1 - t0) / 1000.0 else null
+                    if (dtGap != null && dtGap >= 15.0) {
+                        shift++
+                        gapBreaks.add(i)
+                    }
+                }
+                segments[i] = input[i].segmentIndex + shift
+            }
+            statsSegments = segments
+        }
+        val inserted = buildGapPoints(
+            input, u, fillElevation, allowFill = !hasSensorReadings
+        ) { sampleRoute(route, it, closed) }
 
         // Speed repair ("размазать" fast interval over slower neighbours).
         val byIdx = inserted.withIndex().groupBy { it.value.afterIndex }
@@ -1458,7 +1595,7 @@ class TrackFixer(
                 maxDeviationCapped = maxDeviationCapped,
                 maxJumpBefore = maxJumpBefore,
                 distanceBefore = distanceBefore,
-                distanceAfter = distanceWithInserted(outLat, outLon, insertedPoints),
+                distanceAfter = distanceWithInserted(outLat, outLon, insertedPoints, statsSegments),
                 speedLimit = speedLimitStats,
                 reconstructedCoordinates = if (hasAnyCoordinate) 0 else changedTotal,
                 insertedPoints = insertedPoints.size,
@@ -1466,7 +1603,8 @@ class TrackFixer(
                 maxDeviationAfterCapped = afterDeviation.second
             ),
             warnings = warnings,
-            inserted = insertedPoints
+            inserted = insertedPoints,
+            segmentBreaks = gapBreaks
         )
     }
 

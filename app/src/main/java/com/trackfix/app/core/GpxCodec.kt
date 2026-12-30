@@ -147,6 +147,39 @@ object GpxCodec {
         return result
     }
 
+    /**
+     * Removed unrecorded gaps split the track into separate `<trkseg>`
+     * elements so no consumer draws a straight chord across the missing
+     * section.
+     */
+    fun applySegmentBreaks(file: GpxFile, breaks: List<Int>) {
+        if (breaks.isEmpty()) return
+        for (breakIndex in breaks.sorted()) {
+            val point = file.points.getOrNull(breakIndex) ?: continue
+            val trkpt = point.element
+            val segment = trkpt.parentNode as? Element ?: continue
+            if (localName(segment) != "trkseg") continue
+            val track = segment.parentNode as? Element ?: continue
+            val hasPointBefore = trkpt.previousSibling != null
+            if (!hasPointBefore) continue
+            val newSegment = segment.cloneNode(false) as Element
+            val moving = ArrayList<Node>()
+            var node: Node? = trkpt
+            while (node != null) {
+                if (node !== trkpt && node.nodeType == Node.TEXT_NODE) {
+                    node = node.nextSibling
+                    continue
+                }
+                moving.add(node)
+                node = node.nextSibling
+            }
+            if (moving.none { it is Element && localName(it) == "trkpt" }) continue
+            for (item in moving) segment.removeChild(item)
+            for (item in moving) newSegment.appendChild(item)
+            track.insertBefore(newSegment, segment.nextSibling)
+        }
+    }
+
     fun applyFixes(file: GpxFile, result: FixResult) {
         val document = file.document
         for (point in file.points) {

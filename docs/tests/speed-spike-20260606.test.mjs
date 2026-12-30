@@ -146,9 +146,62 @@ for (const detectPauses of [false, true]) {
     maxShift < 15.0,
     `pauses=${detectPauses} 07:13-07:15 output shifted ${maxShift.toFixed(1)} m from source`
   );
+  // The unrecorded 05:23:25-05:32:58 section (no readings at all) is removed
+  // instead of being filled with sensor-less points; the distance stays within
+  // the sensor error (sensor distance 56.84 km, 5-10% tolerance).
+  assert.equal(result.stats.insertedPoints, 0, 'no synthetic points in sensor-less gaps');
+  assert.equal(
+    result.stats.totalPoints,
+    source.points.length - (result.stats.pausePointsExcluded || 0),
+    'only recorded source points are kept'
+  );
+  const removedFrom = Date.parse('2026-06-06T05:23:26+03:00');
+  const removedTo = Date.parse('2026-06-06T05:32:57+03:00');
   assert.ok(
-    result.stats.distanceAfter > 54000 && result.stats.distanceAfter < 57000,
+    output.every((p) => p.timeMs < removedFrom || p.timeMs > removedTo),
+    'no output point inside the unrecorded 05:23-05:32 section'
+  );
+  assert.ok(
+    result.stats.distanceAfter > 51000 && result.stats.distanceAfter < 57000,
     `pauses=${detectPauses} distance ${result.stats.distanceAfter.toFixed(0)} m`
+  );
+
+  // Corrected blocks with a reliable speed sensor are re-laid with the
+  // recorded speed profile, not the average: 06:23:10-06:31:57 matches the
+  // reference within 10% (x=3846 m, y=4254 m) and follows the sensor speeds.
+  const blockFrom = Date.parse('2026-06-06T06:23:10+03:00');
+  const blockTo = Date.parse('2026-06-06T06:31:57+03:00');
+  const outputByTime = new Map(output.map((p) => [p.timeMs, p]));
+  let pairs = 0;
+  let ratioSum = 0;
+  let outSum = 0;
+  let sensorSum = 0;
+  for (let i = 1; i < source.points.length; i++) {
+    const a = source.points[i - 1];
+    const b = source.points[i];
+    if (b.timeMs < blockFrom || b.timeMs > blockTo) continue;
+    const oa = outputByTime.get(a.timeMs);
+    const ob = outputByTime.get(b.timeMs);
+    if (!oa || !ob) continue;
+    const dt = (b.timeMs - a.timeMs) / 1000;
+    if (!(dt > 0)) continue;
+    const speedOut = Geo.distanceMeters(oa.lat, oa.lon, ob.lat, ob.lon) / dt;
+    const speedSensor = ((a.speed ?? 0) + (b.speed ?? 0)) / 2;
+    if (!(speedSensor > 0.5)) continue;
+    pairs++;
+    ratioSum += speedOut / speedSensor;
+    outSum += speedOut;
+    sensorSum += speedSensor;
+  }
+  assert.ok(pairs > 400, `profile pairs ${pairs}`);
+  const profileRatio = ratioSum / pairs;
+  assert.ok(
+    profileRatio > 1.02 && profileRatio < 1.13,
+    `pauses=${detectPauses} sensor profile ratio ${profileRatio.toFixed(3)}`
+  );
+  assert.ok(
+    Math.abs(outSum - sensorSum * profileRatio) / outSum < 0.01,
+    'output follows the sensor speed profile'
   );
   console.log(
     `SPEED_SPIKE_20260606 pauses=${detectPauses} ` +

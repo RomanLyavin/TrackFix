@@ -128,9 +128,10 @@ function pathLength(points) {
 }
 
 // The same long segment detour with pause detection on: the last point of
-// the first segment has zero cadence and is dropped as a pause. The gap left
-// by that removal is still a long cross-segment detour and must be filled
-// along the reference, not drawn as a straight chord ("hypotenuse").
+// the first segment has zero cadence and is dropped as a pause. The source
+// now has sensor readings (cadence), so the unrecorded cross-segment gap has
+// no readings and is removed instead of being filled with synthetic points:
+// the two recorded parts stay separate segments and no points are invented.
 {
   const track = sourceTrack();
   for (const segment of track.segments) {
@@ -146,16 +147,9 @@ function pathLength(points) {
   );
   const output = parseTrack(new TextEncoder().encode(result.outputText), 'output.gpx');
   assert.equal(result.stats.pausePointsExcluded, 1);
-  assert.ok(result.stats.insertedPoints > 100, `inserted ${result.stats.insertedPoints}`);
-  const length = pathLength(output.points);
-  assert.ok(length > 550 && length < 750, `paused output length ${length.toFixed(1)} m`);
-  let maxStep = 0;
-  for (let i = 1; i < output.points.length; i++) {
-    maxStep = Math.max(maxStep, Geo.distanceMeters(
-      output.points[i - 1].lat, output.points[i - 1].lon,
-      output.points[i].lat, output.points[i].lon
-    ));
-  }
-  assert.ok(maxStep < 30, `paused max step ${maxStep.toFixed(1)} m`);
-  console.log(`GAP_SEGMENT_DETOUR_PAUSED inserted=${result.stats.insertedPoints} length=${length.toFixed(0)}m`);
+  assert.equal(result.stats.insertedPoints, 0, 'no synthetic points in a sensor gap');
+  assert.equal(output.points.length, result.stats.totalPoints);
+  assert.equal(new Set(output.points.map((point) => point.segmentIndex)).size, 2,
+    'recorded parts stay separate segments');
+  console.log(`GAP_SEGMENT_DETOUR_PAUSED inserted=${result.stats.insertedPoints} points=${output.points.length}`);
 }

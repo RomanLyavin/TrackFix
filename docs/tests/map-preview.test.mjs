@@ -65,7 +65,7 @@ const referenceLabel = html.slice(html.indexOf('id="drop-reference"'), html.inde
 assert.ok(referenceLabel.includes('</label>'), 'reference drop zone label closes before its map preview');
 assert.ok(appJs.includes("pan-left"), 'map pan buttons are wired');
 assert.ok(appJs.includes('preview-pan'), 'map pan controls are styled/wired');
-assert.ok(html.includes('app.js?v=1.10.6-map1'), 'cache-busted app script');
+assert.ok(html.includes('app.js?v=1.10.7-map1'), 'cache-busted app script');
 assert.ok(appJs.includes('map-preview.js'), 'app imports map helpers');
 assert.ok(appJs.includes('bindMapZoom'), 'app binds map interaction');
 assert.ok(appJs.includes('drawMapFrame'), 'app draws maps');

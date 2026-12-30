@@ -10,8 +10,8 @@ import { pauseMask, pauseSeconds } from './pause.js';
 import { analyze } from './quality.js';
 import { ReferencePath } from './reference.js';
 import { SpeedLimit } from './speed-limit.js';
-import { fixTrack } from './trackfixer.js?v=1.10.6';
-import { snapTrackToRoads } from './road-snap.js?v=1.10.6-preview1';
+import { fixTrack } from './trackfixer.js?v=1.10.7';
+import { snapTrackToRoads } from './road-snap.js?v=1.10.7-preview1';
 
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
 
