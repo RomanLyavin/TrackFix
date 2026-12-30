@@ -745,26 +745,6 @@ class TrackFixer(
         )
         val snapRadius = min(250.0, max(80.0, threshold * 3.0))
         val frozen = detectFrozenFlags(input, d, valid, times)
-        // Frozen runs followed by an off-reference GPS comeback should not be
-        // reconstructed along reference (sensor distance is misleading there).
-        val frozenSkip = BooleanArray(n)
-        var fi = 0
-        while (fi < n) {
-            if (!frozen[fi]) { fi++; continue }
-            var fj = fi
-            while (fj + 1 < n && frozen[fj + 1]) fj++
-            var next = fj + 1
-            while (next < n && !valid[next]) next++
-            var offRouteComeback = false
-            if (next < n && valid[next]) {
-                val near = reference.nearest(input[next].lat!!, input[next].lon!!, max(snapRadius * 5, 500.0))
-                if (near == null) offRouteComeback = true
-            }
-            if (offRouteComeback) {
-                for (k in fi..fj) frozenSkip[k] = true
-            }
-            fi = fj + 1
-        }
 
         fun candidatesAt(index: Int): List<Projection> {
             if (!valid[index]) return emptyList()
@@ -1074,8 +1054,6 @@ class TrackFixer(
         val replacedValid = BooleanArray(n)
         val validDeviation = DoubleArray(n) { Double.POSITIVE_INFINITY }
         for (i in 0 until n) {
-            // Frozen GPS with off-route comeback: keep original, don't project by sensor distance.
-            if (valid[i] && frozenSkip[i]) continue
             val vtx = sampleRoute(route, u[i], closed) ?: continue
             if (!Geo.isValidCoordinate(vtx.lat, vtx.lon)) continue
             if (valid[i] && !frozen[i]) {
@@ -1088,9 +1066,6 @@ class TrackFixer(
                     u[i] = local.u
                     continue
                 }
-                // Don't force a point onto the reference when no part of the reference is nearby.
-                val globalNear = reference.nearest(input[i].lat!!, input[i].lon!!, max(snapRadius * 5, 500.0))
-                if (globalNear == null) continue
                 validDeviation[i] = local?.distance ?: dist
                 replacedValid[i] = true
             }
@@ -1187,9 +1162,6 @@ class TrackFixer(
         }
         for (sp in seq) {
             if (sp.orig >= 0) {
-                if (valid[sp.orig] && frozenSkip[sp.orig]) continue
-                val nearAfter = reference.nearest(input[sp.orig].lat!!, input[sp.orig].lon!!, max(snapRadius * 5, 500.0))
-                if (valid[sp.orig] && nearAfter == null) continue
                 u[sp.orig] = sp.u
                 outLat[sp.orig] = if (sp.lat.isNaN()) null else sp.lat
                 outLon[sp.orig] = if (sp.lon.isNaN()) null else sp.lon
@@ -1314,12 +1286,7 @@ class TrackFixer(
                 val t1 = times[j].takeIf { it != Long.MIN_VALUE }
                 val duration = if (t0 != null && t1 != null) (t1 - t0) / 1000.0 else 0.0
                 val moved = d[j] - d[i]
-                // Sensor/cumulative distance may keep growing while GPS coords are frozen.
-                // Derived distance (d) stays near zero in that case, so also check raw distance.
-                val rawI = input[i].cumulativeDistanceMeters
-                val rawJ = input[j].cumulativeDistanceMeters
-                val movedRaw = if (rawI != null && rawJ != null) rawJ - rawI else 0.0
-                if (duration > 0.0 && (moved >= 10.0 || movedRaw >= 10.0)) {
+                if (duration > 0.0 && moved >= 10.0) {
                     for (k in i..j) frozen[k] = true
                 }
             }
