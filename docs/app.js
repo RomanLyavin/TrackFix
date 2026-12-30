@@ -1,4 +1,4 @@
-import { WEB_VERSION } from './version.js';
+import { WEB_VERSION } from './version.js?v=1.10.1';
 import { bindBugReport } from './js/bug-report.js';
 import { formatDistance, formatDuration, previewInfoText } from './js/preview-meta.js';
 import {
