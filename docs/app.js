@@ -8,7 +8,7 @@ import {
   renderTrackPreview,
   roadPreviewPoints,
   zoomPreviewView
-} from './js/preview.js?v=1.10.0-preview1';
+} from './js/preview.js?v=1.10.1-preview1';
 import {
   drawMapFrame,
   fitMapView,
@@ -18,7 +18,7 @@ import {
   panMapView,
   resetMapView,
   zoomMapView
-} from './js/map-preview.js?v=1.10.0-map1';
+} from './js/map-preview.js?v=1.10.1-map1';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -1087,7 +1087,7 @@ function bindFix() {
       hideProgress();
     }
     try {
-      const { process, processRoadSnap } = await import('./js/core/fixengine.js?v=1.10.0-preview1');
+      const { process, processRoadSnap } = await import('./js/core/fixengine.js?v=1.10.1-preview1');
       const { FIX_WARNINGS } = await import('./js/core/trackfixer.js');
       const originalBytes = await readBytes(original);
       const settings = {

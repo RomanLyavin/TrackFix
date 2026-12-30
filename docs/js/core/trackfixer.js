@@ -655,7 +655,12 @@ function detectFrozenFlags(input, D, valid, timesMs) {
       const t1 = timesMs[j];
       const duration = (t0 != null && t1 != null) ? (t1 - t0) / 1000.0 : 0.0;
       const moved = D[j] - D[i];
-      if (duration > 0.0 && moved >= 10.0) {
+      // Sensor/cumulative distance may keep growing while GPS coords are frozen.
+      // Derived distance (D) stays near zero in that case, so also check raw distance.
+      const rawI = pointDistance(input[i]);
+      const rawJ = pointDistance(input[j]);
+      const movedRaw = (Number.isFinite(rawI) && Number.isFinite(rawJ)) ? (rawJ - rawI) : 0;
+      if (duration > 0.0 && (moved >= 10.0 || movedRaw >= 10.0)) {
         for (let k = i; k <= j; k++) frozen[k] = true;
       }
     }
@@ -699,6 +704,28 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
   const snapRadius = Math.min(250.0, Math.max(80.0, threshold * 3.0));
   const timesMs = input.map((p) => (finite(p.timeMs) ? p.timeMs : null));
   const frozen = detectFrozenFlags(input, D, valid, timesMs);
+  // Frozen runs followed by an off-reference GPS comeback should not be
+  // reconstructed along reference (sensor distance is misleading there).
+  const frozenSkip = new Array(n).fill(false);
+  {
+    let fi = 0;
+    while (fi < n) {
+      if (!frozen[fi]) { fi++; continue; }
+      let fj = fi;
+      while (fj + 1 < n && frozen[fj + 1]) fj++;
+      let next = fj + 1;
+      while (next < n && !valid[next]) next++;
+      let offRouteComeback = false;
+      if (next < n && valid[next]) {
+        const near = reference.nearest(input[next].lat, input[next].lon, Math.max(snapRadius * 5, 500));
+        if (!near) offRouteComeback = true;
+      }
+      if (offRouteComeback) {
+        for (let k = fi; k <= fj; k++) frozenSkip[k] = true;
+      }
+      fi = fj + 1;
+    }
+  }
 
   const candidatesAt = (index) => {
     if (!valid[index]) return [];
@@ -976,6 +1003,8 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
   let fixedCoordinates = 0;
   let missingCoordinates = 0;
   for (let i = 0; i < n; i++) {
+    // Frozen GPS with off-route comeback: keep original, don't project by sensor distance.
+    if (valid[i] && frozenSkip[i]) continue;
     const vtx = sampleRoute(route, u[i], closed);
     if (!vtx || !validCoordinate(vtx.lat, vtx.lon)) continue;
     if (valid[i] && !frozen[i]) {
@@ -992,6 +1021,9 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
         u[i] = local.u;
         continue;
       }
+      // Don't force a point onto the reference when no part of the reference is nearby.
+      const globalNear = reference.nearest(input[i].lat, input[i].lon, Math.max(snapRadius * 5, 500));
+      if (!globalNear) continue;
       validDeviation[i] = local ? local.distance : dist;
     } else if (!valid[i]) {
       missingCoordinates++;
@@ -1098,6 +1130,9 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
 
   for (const s of seq) {
     if (s.orig != null) {
+      if (valid[s.orig] && frozenSkip[s.orig]) continue;
+      // Keep original when the whole reference is far away (off-route section).
+      if (valid[s.orig] && !reference.nearest(input[s.orig].lat, input[s.orig].lon, Math.max(snapRadius * 5, 500))) continue;
       u[s.orig] = s.u;
       outLat[s.orig] = s.lat;
       outLon[s.orig] = s.lon;
