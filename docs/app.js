@@ -1,4 +1,4 @@
-import { WEB_VERSION } from './version.js?v=1.10.7';
+import { WEB_VERSION } from './version.js?v=1.10.8';
 import { bindBugReport } from './js/bug-report.js';
 import { formatDistance, formatDuration, previewInfoText } from './js/preview-meta.js';
 import {
@@ -8,7 +8,7 @@ import {
   renderTrackPreview,
   roadPreviewPoints,
   zoomPreviewView
-} from './js/preview.js?v=1.10.7-preview1';
+} from './js/preview.js?v=1.10.8-preview1';
 import {
   drawMapFrame,
   fitMapView,
@@ -18,7 +18,7 @@ import {
   panMapView,
   resetMapView,
   zoomMapView
-} from './js/map-preview.js?v=1.10.7-map1';
+} from './js/map-preview.js?v=1.10.8-map1';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -358,7 +358,7 @@ function showSinglePreview(id, points) {
 
 async function previewPointsFromFile(file, reference = false) {
   if (!file) return [];
-  const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.7');
+  const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.8');
   const parsed = parseTrack(await readBytes(file), file.name, { reference });
   return Array.isArray(parsed.points) ? parsed.points : [];
 }
@@ -371,7 +371,7 @@ function previewNamespaces(text) {
 
 async function previewPointsFromText(text, name) {
   if (!text) return [];
-  const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.7');
+  const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.8');
   const parsed = parseTrack(new TextEncoder().encode(previewNamespaces(text)), name);
   return Array.isArray(parsed.points) ? parsed.points : [];
 }
@@ -1119,14 +1119,15 @@ function bindFix() {
       hideProgress();
     }
     try {
-      const { process, processRoadSnap } = await import('./js/core/fixengine.js?v=1.10.7');
-      const { FIX_WARNINGS } = await import('./js/core/trackfixer.js?v=1.10.7');
+      const { process, processRoadSnap } = await import('./js/core/fixengine.js?v=1.10.8');
+      const { FIX_WARNINGS } = await import('./js/core/trackfixer.js?v=1.10.8');
       const originalBytes = await readBytes(original);
       const settings = {
         maxDeviationMeters: Math.max(1, Number($('#deviation').value) || 30),
         fillMissingElevation: $('#fill-elevation').checked,
         followReference: $('#follow-reference').checked,
         detectPauses: $('#detect-pauses').checked,
+        repairAutoPause: Boolean($('#repair-autopause') && $('#repair-autopause').checked),
         maxSpeedMetersPerSecond: 60,
         roadSnapMaxDeviationMeters: Math.max(0, Number($('#road-snap-deviation') ? $('#road-snap-deviation').value : 10) || 0),
         roadSnapProfile: $('#road-snap-profile') ? $('#road-snap-profile').value : 'auto',
@@ -1316,7 +1317,7 @@ async function refreshPhotoMetrics() {
   const file = state.files.photoTrack;
   if (!file) return;
   try {
-    const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.7');
+    const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.8');
     const { calculateStats, supports } = await import('./js/core/activity.js');
     const bytes = await readBytes(file);
     const parsed = parseTrack(bytes, file.name);

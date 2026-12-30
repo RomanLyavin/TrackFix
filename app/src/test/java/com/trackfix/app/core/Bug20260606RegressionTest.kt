@@ -132,28 +132,45 @@ class Bug20260606RegressionTest {
                 "pauses=$detectPauses 07:13-07:15 output shifted ${maxShift} m from source",
                 maxShift < 15.0
             )
-            // The unrecorded 05:23:25-05:32:58 section (no readings at all)
-            // is removed instead of being filled with sensor-less points.
+            // The unrecorded 05:23:25-05:32:58 auto-pause section is filled
+            // along the reference at the average speed of that section and
+            // the surrounding sensor readings are bridged into it.
             assertTrue(
                 "pauses=$detectPauses inserted ${result.stats.insertedPoints}",
-                result.stats.insertedPoints == 0
+                result.stats.insertedPoints > 0
             )
             assertTrue(
                 "pauses=$detectPauses total ${result.stats.totalPoints}",
-                result.stats.totalPoints == source.points.size - result.stats.pausePointsExcluded
+                result.stats.totalPoints ==
+                    source.points.size - result.stats.pausePointsExcluded + result.stats.insertedPoints
             )
-            val removedFrom = Instant.parse("2026-06-06T02:23:26Z")
-            val removedTo = Instant.parse("2026-06-06T02:32:57Z")
+            val gapFrom = Instant.parse("2026-06-06T02:23:25Z")
+            val gapTo = Instant.parse("2026-06-06T02:32:58Z")
+            val gapPoints = output.points.filter { p ->
+                val t = p.time
+                t != null && t.isAfter(gapFrom) && t.isBefore(gapTo)
+            }
+            assertTrue("pauses=$detectPauses gap points ${gapPoints.size}", gapPoints.size > 500)
             assertTrue(
-                "pauses=$detectPauses a point exists inside the unrecorded 05:23-05:32 section",
-                output.points.none { p ->
-                    val t = p.time
-                    t != null && !t.isBefore(removedFrom) && !t.isAfter(removedTo)
+                "pauses=$detectPauses gap sensors are bridged",
+                gapPoints.all { p ->
+                    p.hr != null && p.cadence != null && p.power != null &&
+                        p.speedMetersPerSecond != null && p.speedMetersPerSecond!! > 0.0
                 }
             )
+            if (!detectPauses) {
+                var maxStep = 0.0
+                for (i in 1 until output.points.size) {
+                    val a = output.points[i - 1]
+                    val b = output.points[i]
+                    if (a.lat == null || a.lon == null || b.lat == null || b.lon == null) continue
+                    maxStep = maxOf(maxStep, Geo.distanceMeters(a.lat!!, a.lon!!, b.lat!!, b.lon!!))
+                }
+                assertTrue("pauses=$detectPauses max coordinate step $maxStep m", maxStep < 45.0)
+            }
             assertTrue(
                 "pauses=$detectPauses distance ${result.stats.distanceAfter}",
-                result.stats.distanceAfter > 51000.0 && result.stats.distanceAfter < 57000.0
+                result.stats.distanceAfter > 54000.0 && result.stats.distanceAfter < 57000.0
             )
 
             // Corrected blocks with a reliable speed sensor follow the
@@ -187,5 +204,21 @@ class Bug20260606RegressionTest {
                 profileRatio > 1.02 && profileRatio < 1.13
             )
         }
+
+        // With the new checkbox unchecked no synthetic points are added into
+        // the auto-pause gap.
+        val noRepair = FixEngine.process(
+            originalBytes = resource("bug_20260606_source.fit"),
+            originalName = "SuperCycle-ride-20260606-0517.fit",
+            referenceBytes = resource("bug_20260606_reference.gpx"),
+            settings = FixSettings(
+                maxDeviationMeters = 10.0,
+                fillMissingElevation = true,
+                followReference = false,
+                detectPauses = false,
+                repairAutoPause = false
+            )
+        )
+        assertTrue("auto-pause repair disabled", noRepair.stats.insertedPoints == 0)
     }
 }

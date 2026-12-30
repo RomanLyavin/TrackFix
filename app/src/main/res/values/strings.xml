@@ -24,6 +24,7 @@
     <string name="follow_reference">полностью из эталона</string>
     <string name="fill_elevation">высота из эталона</string>
     <string name="detect_pauses">вычислять паузы</string>
+    <string name="repair_auto_pause">попробовать исправить автопаузу</string>
     <string name="road_snap_toggle">привязать к дорогам и тропинкам (OpenStreetMap)</string>
     <string name="road_snap_hint">Трек упрощается алгоритмом Рамера–Дугласа–Пекера и отправляется на сервер TrackFix, который сопоставляет его с дорогами OSM через Valhalla. Эталонный файл не обязателен.</string>
     <string name="road_snap_deviation_title">Допустимое отклонение от дороги, м</string>

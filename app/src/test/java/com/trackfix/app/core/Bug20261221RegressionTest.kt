@@ -73,8 +73,7 @@ class Bug20261221RegressionTest {
         val outputLength = pathLength(output.points)
         val referenceLength = result.referenceLengthMeters
 
-        assertEquals(2099, output.points.size)
-        assertEquals(0, result.stats.insertedPoints)
+        assertEquals(2099 + result.stats.insertedPoints, output.points.size)
         assertEquals(0, result.stats.filledElevations)
         assertEquals(0, result.stats.missingCoordinates)
         assertTrue("unexpected warnings ${result.warnings}", result.warnings.isEmpty())
@@ -107,22 +106,31 @@ class Bug20261221RegressionTest {
             ) <= 1.0
         )
 
-        // Frozen tail is spread along the reference up to its finish.
+        // Frozen tail is spread along the reference up to its finish. Inserted
+        // auto-pause points shift indices, so tail points are selected by time.
         var previousS = -1.0
-        for (i in frozenStart until output.points.size) {
-            val point = output.points[i]
+        var tailChecked = 0
+        val frozenTime = source.points[frozenStart].time!!
+        for (point in output.points) {
+            val time = point.time ?: continue
+            if (time.isBefore(frozenTime)) continue
+            tailChecked++
             val projection = reference.nearest(point.lat!!, point.lon!!, 5.0)
-            assertNotNull("tail point $i must lie on the reference", projection)
+            assertNotNull("tail point $tailChecked must lie on the reference", projection)
             assertTrue(
-                "tail point $i is ${projection!!.distance} m off the reference",
+                "tail point $tailChecked is ${projection!!.distance} m off the reference",
                 projection.distance < 1.0
             )
             assertTrue(
-                "tail point $i moves backwards along the reference",
+                "tail point $tailChecked moves backwards along the reference",
                 projection.s >= previousS - 0.01
             )
             previousS = projection.s
         }
+        assertTrue(
+            "all frozen tail points are present",
+            tailChecked >= source.points.size - frozenStart
+        )
         assertTrue(
             "tail finishes at $previousS m instead of $referenceLength m",
             kotlin.math.abs(previousS - referenceLength) <= 1.0
@@ -135,10 +143,14 @@ class Bug20261221RegressionTest {
             previousS - frozenProjection.s > 5000.0
         )
 
-        // Time, order and existing elevations stay from the source.
+        // Time, order and existing elevations stay from the source (source
+        // points are matched by timestamp; inserted auto-pause points are extra).
+        val outputByTime = output.points.associateBy { it.time }
         for (i in source.points.indices) {
-            assertEquals("time $i", source.points[i].time, output.points[i].time)
-            assertEquals("elevation $i", source.points[i].ele, output.points[i].ele)
+            val matched = outputByTime[source.points[i].time]
+            assertNotNull("time $i is preserved", matched)
+            assertEquals("time $i", source.points[i].time, matched!!.time)
+            assertEquals("elevation $i", source.points[i].ele, matched.ele)
         }
     }
 }

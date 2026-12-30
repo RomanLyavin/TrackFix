@@ -139,14 +139,19 @@ object TrackPreviewBuilder {
     fun fromFixResult(originalBytes: ByteArray, outputBytes: ByteArray): TrackPreview? {
         val before = FixEngine.parseTrackFile(originalBytes)
         val after = FixEngine.parseTrackFile(outputBytes)
-        val changed = if (before.points.size == after.points.size) {
-            after.points.indices.filter { i ->
-                val a = before.points[i]
-                val b = after.points[i]
-                a.lat != b.lat || a.lon != b.lon
-            }.toSet()
-        } else {
-            emptySet()
+        // Inserted auto-pause points shift the indices, so source points are
+        // matched to the original by time in order.
+        val changed = HashSet<Int>()
+        var sourceIndex = 0
+        for (i in after.points.indices) {
+            if (sourceIndex >= before.points.size) break
+            val original = before.points[sourceIndex]
+            val current = after.points[i]
+            if (original.time != current.time) continue
+            if (original.lat != current.lat || original.lon != current.lon) {
+                changed.add(i)
+            }
+            sourceIndex++
         }
         return fromGpxPoints(after.points, changed)
     }

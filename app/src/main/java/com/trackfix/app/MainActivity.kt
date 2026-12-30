@@ -166,6 +166,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cbFillElevation: MaterialCheckBox
     private lateinit var cbFollowReference: MaterialCheckBox
     private lateinit var cbDetectPauses: MaterialCheckBox
+    private lateinit var cbRepairAutoPause: MaterialCheckBox
     private lateinit var cbRoadSnap: MaterialCheckBox
     private lateinit var roadSnapOptions: View
     private lateinit var etRoadSnapDeviation: EditText
@@ -262,6 +263,7 @@ class MainActivity : AppCompatActivity() {
         cbFillElevation = findViewById(R.id.cbFillElevation)
         cbFollowReference = findViewById(R.id.cbFollowReference)
         cbDetectPauses = findViewById(R.id.cbDetectPauses)
+        cbRepairAutoPause = findViewById(R.id.cbRepairAutoPause)
         cbRoadSnap = findViewById(R.id.cbRoadSnap)
         roadSnapOptions = findViewById(R.id.roadSnapOptions)
         etRoadSnapDeviation = findViewById(R.id.etRoadSnapDeviation)
@@ -318,6 +320,7 @@ class MainActivity : AppCompatActivity() {
         cbFillElevation.setOnCheckedChangeListener { _, _ -> clearResult() }
         cbFollowReference.setOnCheckedChangeListener { _, _ -> clearResult() }
         cbDetectPauses.setOnCheckedChangeListener { _, _ -> clearResult() }
+        cbRepairAutoPause.setOnCheckedChangeListener { _, _ -> clearResult() }
         cbRoadSnap.setOnCheckedChangeListener { _, _ ->
             clearResult()
             updateRoadSnapUi()
@@ -384,6 +387,7 @@ class MainActivity : AppCompatActivity() {
             cbFillElevation.isChecked = savedInstanceState.getBoolean(KEY_FILL_ELEVATION, true)
             cbFollowReference.isChecked = savedInstanceState.getBoolean(KEY_FOLLOW_REFERENCE, false)
             cbDetectPauses.isChecked = savedInstanceState.getBoolean(KEY_DETECT_PAUSES, false)
+            cbRepairAutoPause.isChecked = savedInstanceState.getBoolean(KEY_REPAIR_AUTO_PAUSE, true)
             cbRoadSnap.isChecked = savedInstanceState.getBoolean(KEY_ROAD_SNAP, false)
             etRoadSnapDeviation.setText(
                 savedInstanceState.getString(KEY_ROAD_SNAP_DEVIATION, "10")
@@ -427,6 +431,7 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(KEY_FILL_ELEVATION, cbFillElevation.isChecked)
         outState.putBoolean(KEY_FOLLOW_REFERENCE, cbFollowReference.isChecked)
         outState.putBoolean(KEY_DETECT_PAUSES, cbDetectPauses.isChecked)
+        outState.putBoolean(KEY_REPAIR_AUTO_PAUSE, cbRepairAutoPause.isChecked)
         outState.putBoolean(KEY_ROAD_SNAP, cbRoadSnap.isChecked)
         outState.putString(KEY_ROAD_SNAP_DEVIATION, etRoadSnapDeviation.text.toString())
         outState.putInt(KEY_ROAD_SNAP_PROFILE, spRoadSnapProfile.selectedItemPosition)
@@ -832,6 +837,7 @@ class MainActivity : AppCompatActivity() {
             fillMissingElevation = cbFillElevation.isChecked,
             followReference = cbFollowReference.isChecked,
             detectPauses = cbDetectPauses.isChecked,
+            repairAutoPause = cbRepairAutoPause.isChecked,
             roadSnapMaxDeviationMeters = roadSnapDeviationValue(),
             roadSnapProfile = roadSnapProfileValue(),
             roadSnapReplaceAll = false
@@ -1830,6 +1836,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_FILL_ELEVATION = "fill_elevation"
         private const val KEY_FOLLOW_REFERENCE = "follow_reference"
         private const val KEY_DETECT_PAUSES = "detect_pauses"
+    private const val KEY_REPAIR_AUTO_PAUSE = "repair_auto_pause"
         private const val KEY_ORIGINAL_URI = "original_uri"
         private const val KEY_REFERENCE_URI = "reference_uri"
         private const val KEY_MERGE_URIS = "merge_uris"

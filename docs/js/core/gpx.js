@@ -459,21 +459,6 @@ export function applyFixes(file, result) {
     }
   }
 
-  // Removed unrecorded gaps split the track into separate segments so no
-  // consumer draws a straight chord across the missing section.
-  const segmentBreaks = (result && result.segmentBreaks) || [];
-  if (segmentBreaks.length) {
-    const breaks = new Set(segmentBreaks);
-    let shift = 0;
-    for (let i = 0; i < originalCount; i++) {
-      if (breaks.has(i)) shift++;
-      if (shift > 0) {
-        const point = file.points[i];
-        point.segmentIndex = (point.segmentIndex ?? 0) + shift;
-      }
-    }
-  }
-
   // Intermediate points inside long recording gaps. They are added after all
   // fixes are applied, so the result indices still refer to the source points.
   const inserted = (result && result.inserted) || [];
@@ -497,11 +482,11 @@ export function applyFixes(file, result) {
           timeMs: entry.timeMs,
           timeText: formatTime(entry.timeMs),
           innerXml: '',
-          speed: null,
+          speed: entry.speed ?? null,
           distance: null,
-          cadence: null,
-          hr: null,
-          power: null
+          cadence: entry.cadence ?? null,
+          hr: entry.hr ?? null,
+          power: entry.power ?? null
         });
       }
     }

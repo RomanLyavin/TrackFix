@@ -32,7 +32,9 @@ data class FitRecord(
         time = timestamp,
         speedMetersPerSecond = speedMetersPerSecond,
         cumulativeDistanceMeters = cumulativeDistanceMeters,
-        cadence = cadence
+        cadence = cadence,
+        hr = heartRate,
+        power = power?.toDouble()
     )
 }
 

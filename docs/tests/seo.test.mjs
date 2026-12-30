@@ -162,7 +162,7 @@ for (const page of landingPages) {
 }
 
 const androidHtml = read('android.html');
-assert.ok(androidHtml.includes('TrackFix-1.10.7.apk'), 'Android page mentions APK file');
+assert.ok(androidHtml.includes('TrackFix-1.10.8.apk'), 'Android page mentions APK file');
 assert.ok(androidHtml.includes('screenshots/1_1.jpg'), 'Android page screenshot');
 assert.ok(/loading="lazy"/.test(androidHtml), 'Android screenshots lazy loading');
 assert.ok(/alt="[^"]+"/.test(androidHtml), 'Android screenshots alt text');

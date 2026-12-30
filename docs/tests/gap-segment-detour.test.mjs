@@ -105,7 +105,9 @@ function pathLength(points) {
   console.log(`GAP_SEGMENT_DETOUR inserted=${result.stats.insertedPoints} length=${length.toFixed(0)}m`);
 }
 
-// Short split over the same detour: left as a timer auto-pause gap.
+// Short cross-segment split over the same detour: with "repair auto-pause"
+// (default on) the gap is filled along the reference at the average speed,
+// so the track stays connected instead of jumping across the loop.
 {
   const source = gpx(sourceTrack({ gapSeconds: 30 }).segments);
   const reference = detourReference();
@@ -113,10 +115,22 @@ function pathLength(points) {
     new TextEncoder().encode(source), 'source.gpx',
     new TextEncoder().encode(reference), 'reference.gpx', settings
   );
-  assert.equal(result.stats.insertedPoints, 0);
+  const output = parseTrack(new TextEncoder().encode(result.outputText), 'output.gpx');
+  assert.ok(result.stats.insertedPoints > 20, `inserted ${result.stats.insertedPoints}`);
+  const length = pathLength(output.points);
+  assert.ok(length > 550 && length < 750, `short gap output length ${length.toFixed(1)} m`);
+  let maxStep = 0;
+  for (let i = 1; i < output.points.length; i++) {
+    maxStep = Math.max(maxStep, Geo.distanceMeters(
+      output.points[i - 1].lat, output.points[i - 1].lon,
+      output.points[i].lat, output.points[i].lon
+    ));
+  }
+  assert.ok(maxStep < 30, `short gap max step ${maxStep.toFixed(1)} m`);
 }
 
-// Long segment gap along a straight road: no detour, nothing to fill.
+// Long segment gap along a straight road: filled along the reference too,
+// so the output is continuous with small steps.
 {
   const source = gpx(sourceTrack({ straight: true }).segments);
   const reference = straightReference();
@@ -124,14 +138,24 @@ function pathLength(points) {
     new TextEncoder().encode(source), 'source.gpx',
     new TextEncoder().encode(reference), 'reference.gpx', settings
   );
-  assert.equal(result.stats.insertedPoints, 0);
+  const output = parseTrack(new TextEncoder().encode(result.outputText), 'output.gpx');
+  assert.ok(result.stats.insertedPoints > 100, `inserted ${result.stats.insertedPoints}`);
+  const length = pathLength(output.points);
+  assert.ok(length > 550 && length < 650, `straight gap output length ${length.toFixed(1)} m`);
+  let maxStep = 0;
+  for (let i = 1; i < output.points.length; i++) {
+    maxStep = Math.max(maxStep, Geo.distanceMeters(
+      output.points[i - 1].lat, output.points[i - 1].lon,
+      output.points[i].lat, output.points[i].lon
+    ));
+  }
+  assert.ok(maxStep < 30, `straight gap max step ${maxStep.toFixed(1)} m`);
 }
 
 // The same long segment detour with pause detection on: the last point of
-// the first segment has zero cadence and is dropped as a pause. The source
-// now has sensor readings (cadence), so the unrecorded cross-segment gap has
-// no readings and is removed instead of being filled with synthetic points:
-// the two recorded parts stay separate segments and no points are invented.
+// the first segment has zero cadence and is dropped as a pause. The gap left
+// by that removal is still a long cross-segment detour and must be filled
+// along the reference, not drawn as a straight chord ("hypotenuse").
 {
   const track = sourceTrack();
   for (const segment of track.segments) {
@@ -147,9 +171,16 @@ function pathLength(points) {
   );
   const output = parseTrack(new TextEncoder().encode(result.outputText), 'output.gpx');
   assert.equal(result.stats.pausePointsExcluded, 1);
-  assert.equal(result.stats.insertedPoints, 0, 'no synthetic points in a sensor gap');
-  assert.equal(output.points.length, result.stats.totalPoints);
-  assert.equal(new Set(output.points.map((point) => point.segmentIndex)).size, 2,
-    'recorded parts stay separate segments');
-  console.log(`GAP_SEGMENT_DETOUR_PAUSED inserted=${result.stats.insertedPoints} points=${output.points.length}`);
+  assert.ok(result.stats.insertedPoints > 100, `inserted ${result.stats.insertedPoints}`);
+  const length = pathLength(output.points);
+  assert.ok(length > 550 && length < 750, `paused output length ${length.toFixed(1)} m`);
+  let maxStep = 0;
+  for (let i = 1; i < output.points.length; i++) {
+    maxStep = Math.max(maxStep, Geo.distanceMeters(
+      output.points[i - 1].lat, output.points[i - 1].lon,
+      output.points[i].lat, output.points[i].lon
+    ));
+  }
+  assert.ok(maxStep < 30, `paused max step ${maxStep.toFixed(1)} m`);
+  console.log(`GAP_SEGMENT_DETOUR_PAUSED inserted=${result.stats.insertedPoints} length=${length.toFixed(0)}m`);
 }

@@ -11,6 +11,7 @@ data class FixSettings(
     val fillMissingElevation: Boolean = true,
     val followReference: Boolean = false,
     val detectPauses: Boolean = false,
+    val repairAutoPause: Boolean = true,
     val roadSnapMaxDeviationMeters: Double = 10.0,
     val roadSnapProfile: String = "auto",
     val roadSnapReplaceAll: Boolean = false
@@ -54,7 +55,11 @@ data class InsertedPoint(
     val lat: Double,
     val lon: Double,
     val ele: Double?,
-    val time: Instant
+    val time: Instant,
+    val speedMetersPerSecond: Double? = null,
+    val cadence: Int? = null,
+    val hr: Int? = null,
+    val power: Double? = null
 )
 
 class FixResult(
@@ -65,8 +70,7 @@ class FixResult(
     val elevationFilled: BooleanArray,
     val stats: FixStats,
     val warnings: Set<FixWarning>,
-    val inserted: List<InsertedPoint> = emptyList(),
-    val segmentBreaks: List<Int> = emptyList()
+    val inserted: List<InsertedPoint> = emptyList()
 )
 
 private data class Route(
@@ -89,7 +93,11 @@ private data class GapPoint(
     var lon: Double,
     var ele: Double?,
     val time: Instant,
-    val u: Double
+    val u: Double,
+    val speedMetersPerSecond: Double? = null,
+    val cadence: Int? = null,
+    val hr: Int? = null,
+    val power: Double? = null
 )
 
 private data class Hypothesis(
@@ -484,20 +492,6 @@ class TrackFixer(
      * speed median (±10 s) to count.  The result is the "repaired intervals
      * must not be much faster than this" reference for the speed-repair pass.
      */
-    private fun sensorReadingsCoverage(points: List<TrackPoint>): Boolean {
-        var timed = 0
-        var withReading = 0
-        for (point in points) {
-            timeMs(point) ?: continue
-            timed++
-            val speed = point.speedMetersPerSecond
-            val hasReading = (speed != null && speed.isFinite() && speed >= 0.0) ||
-                point.cadence != null
-            if (hasReading) withReading++
-        }
-        return timed >= 10 && withReading >= timed * 0.5
-    }
-
     private fun robustSensorMaxSpeed(points: List<TrackPoint>): Double? {
         val samples = ArrayList<Pair<Long, Double>>()
         var timed = 0
@@ -530,57 +524,73 @@ class TrackFixer(
         points: List<TrackPoint>,
         progress: DoubleArray,
         fillElevation: Boolean,
-        allowFill: Boolean = true,
+        allowAutoPause: Boolean = true,
         sampleAt: (Double) -> RefVertex?
     ): List<GapPoint> {
         val inserted = ArrayList<GapPoint>()
-        // A track with sensor readings must not get invented sensor-less
-        // sections: a gap between records has no readings and is left empty.
-        if (!allowFill) return inserted
+        // "Try to repair auto-pause": sections without sensor readings are
+        // continued along the reference at the average speed of that section,
+        // from the auto-pause start time to its end time. Without this option
+        // no synthetic points are added into such gaps.
+        if (!allowAutoPause) return inserted
+        fun bridge(first: Double?, second: Double?, frac: Double): Double? {
+            if (first == null && second == null) return null
+            if (first == null) return second
+            if (second == null) return first
+            return first + (second - first) * frac
+        }
         for (i in 1 until points.size) {
             val prev = points[i - 1]
             val current = points[i]
             val t0 = timeMs(prev) ?: continue
             val t1 = timeMs(current) ?: continue
             val dt = (t1 - t0) / 1000.0
-            if (dt < 15.0) continue
+            // A timer stop/start splits the track into trkseg and creates a
+            // gap between the segments. Any gap where the route moves along
+            // the reference is filled point by point so the output track
+            // stays connected and never jumps in a straight chord across a
+            // reference loop ("hypotenuse"). Cross-segment gaps also include
+            // short timer restarts (from 5 s); ordinary gaps are filled from
+            // 15 s. Sensor readings of the surrounding points (heart rate,
+            // cadence, power) are bridged across the filled section.
+            val segmentChanged = prev.segmentIndex != current.segmentIndex
+            val minGap = if (segmentChanged) 5.0 else 15.0
+            if (dt < minGap) continue
             val du = progress[i] - progress[i - 1]
             if (abs(du) < 30.0) continue
-            // A timer stop/start in a FIT file splits the track into trkseg
-            // and creates a gap between the segments. Short auto-pause splits
-            // along the road are already fine; fill a cross-segment gap when
-            // it is long and the reference really detours between its ends
-            // (a straight chord would cut the loop — the "hypotenuse").
-            val segmentChanged = prev.segmentIndex != current.segmentIndex
             var detourFill = false
-            if (segmentChanged) {
-                if (dt < 60.0) continue
-                val startVertex = sampleAt(progress[i - 1]) ?: continue
-                val endVertex = sampleAt(progress[i]) ?: continue
-                if (!Geo.isValidCoordinate(startVertex.lat, startVertex.lon) ||
-                    !Geo.isValidCoordinate(endVertex.lat, endVertex.lon)
-                ) continue
-                val pathLength = abs(du)
-                val chord = Geo.distanceMeters(
-                    startVertex.lat, startVertex.lon,
-                    endVertex.lat, endVertex.lon
-                )
-                if (!(pathLength - chord >= 20.0 && chord < pathLength * 0.9)) continue
-                detourFill = true
+            if (segmentChanged && dt >= 60.0) {
+                val startVertex = sampleAt(progress[i - 1])
+                val endVertex = sampleAt(progress[i])
+                if (startVertex != null && endVertex != null &&
+                    Geo.isValidCoordinate(startVertex.lat, startVertex.lon) &&
+                    Geo.isValidCoordinate(endVertex.lat, endVertex.lon)
+                ) {
+                    val pathLength = abs(du)
+                    val chord = Geo.distanceMeters(
+                        startVertex.lat, startVertex.lon,
+                        endVertex.lat, endVertex.lon
+                    )
+                    if (pathLength - chord >= 20.0 && chord < pathLength * 0.9) {
+                        detourFill = true
+                    }
+                }
             }
             // A gap left by removed pause points is normally kept empty so
-            // pause time is not re-inserted into the output.  A long
-            // cross-segment timer stop across a reference detour is still
-            // filled: otherwise enabling "detect pauses" turns the route into
-            // a straight chord across the loop.
+            // pause time is not re-inserted. A long cross-segment timer stop
+            // across a reference detour is still filled.
             if (!detourFill && skipGapAfter != null && i - 1 < skipGapAfter.size && skipGapAfter[i - 1]) continue
             val count = min(2000, max(1, kotlin.math.floor(dt).toInt()))
+            val averageSpeed = Math.round((abs(du) / dt) * 1000.0) / 1000.0
             for (step in 1..count) {
                 val frac = step.toDouble() / (count + 1)
                 val uu = progress[i - 1] + du * frac
                 val vertex = sampleAt(uu) ?: continue
                 if (!Geo.isValidCoordinate(vertex.lat, vertex.lon)) continue
                 val time = Instant.ofEpochMilli(t0 + Math.round((t1 - t0) * frac))
+                val hr = bridge(prev.hr?.toDouble(), current.hr?.toDouble(), frac)
+                val cadence = bridge(prev.cadence?.toDouble(), current.cadence?.toDouble(), frac)
+                val power = bridge(prev.power, current.power, frac)
                 inserted.add(
                     GapPoint(
                         afterIndex = i - 1,
@@ -588,7 +598,11 @@ class TrackFixer(
                         lon = vertex.lon,
                         ele = if (fillElevation) vertex.ele else null,
                         time = time,
-                        u = uu
+                        u = uu,
+                        speedMetersPerSecond = if (averageSpeed > 0.0) averageSpeed else null,
+                        cadence = cadence?.let { Math.round(it).toInt() },
+                        hr = hr?.let { Math.round(it).toInt() },
+                        power = power?.let { Math.round(it).toDouble() }
                     )
                 )
             }
@@ -762,8 +776,15 @@ class TrackFixer(
             }
         }
 
-        val inserted = buildGapPoints(input, s, fillElevation) { sampleReferenceOnePass(it) }
-            .map { InsertedPoint(it.afterIndex, it.lat, it.lon, it.ele, it.time) }
+        val inserted = buildGapPoints(
+            input, s, fillElevation, settings.repairAutoPause
+        ) { sampleReferenceOnePass(it) }
+            .map {
+            InsertedPoint(
+                it.afterIndex, it.lat, it.lon, it.ele, it.time,
+                it.speedMetersPerSecond, it.cadence, it.hr, it.power
+            )
+        }
 
         var maxDeviationBefore = 0.0
         var maxDeviationCapped = false
@@ -1417,31 +1438,8 @@ class TrackFixer(
             blockStart = blockEnd + 1
         }
 
-        val hasSensorReadings = sensorReadingsCoverage(input)
-        // Unrecorded gaps of a sensor-bearing track are removed: no synthetic
-        // points are inserted, and the output track is split into separate
-        // segments so consumers do not draw a straight chord across the gap.
-        val gapBreaks = ArrayList<Int>()
-        var statsSegments: IntArray? = null
-        if (hasSensorReadings) {
-            val segments = IntArray(n)
-            var shift = 0
-            for (i in 0 until n) {
-                if (i > 0) {
-                    val t0 = timeMs(input[i - 1])
-                    val t1 = timeMs(input[i])
-                    val dtGap = if (t0 != null && t1 != null) (t1 - t0) / 1000.0 else null
-                    if (dtGap != null && dtGap >= 15.0) {
-                        shift++
-                        gapBreaks.add(i)
-                    }
-                }
-                segments[i] = input[i].segmentIndex + shift
-            }
-            statsSegments = segments
-        }
         val inserted = buildGapPoints(
-            input, u, fillElevation, allowFill = !hasSensorReadings
+            input, u, fillElevation, settings.repairAutoPause
         ) { sampleRoute(route, it, closed) }
 
         // Speed repair ("размазать" fast interval over slower neighbours).
@@ -1524,7 +1522,10 @@ class TrackFixer(
             }
         }
         val insertedPoints = inserted.map {
-            InsertedPoint(it.afterIndex, it.lat, it.lon, it.ele, it.time)
+            InsertedPoint(
+                it.afterIndex, it.lat, it.lon, it.ele, it.time,
+                it.speedMetersPerSecond, it.cadence, it.hr, it.power
+            )
         }
         // Missing elevation is filled from the reference sample for every
         // source point (including points whose coordinates were kept).
@@ -1595,7 +1596,7 @@ class TrackFixer(
                 maxDeviationCapped = maxDeviationCapped,
                 maxJumpBefore = maxJumpBefore,
                 distanceBefore = distanceBefore,
-                distanceAfter = distanceWithInserted(outLat, outLon, insertedPoints, statsSegments),
+                distanceAfter = distanceWithInserted(outLat, outLon, insertedPoints),
                 speedLimit = speedLimitStats,
                 reconstructedCoordinates = if (hasAnyCoordinate) 0 else changedTotal,
                 insertedPoints = insertedPoints.size,
@@ -1603,8 +1604,7 @@ class TrackFixer(
                 maxDeviationAfterCapped = afterDeviation.second
             ),
             warnings = warnings,
-            inserted = insertedPoints,
-            segmentBreaks = gapBreaks
+            inserted = insertedPoints
         )
     }
 
@@ -1684,8 +1684,15 @@ class TrackFixer(
                 elevationFilled[i] = true
             }
         }
-        val inserted = buildGapPoints(input, u, fillElevation) { sampleReferenceOnePass(it) }
-            .map { InsertedPoint(it.afterIndex, it.lat, it.lon, it.ele, it.time) }
+        val inserted = buildGapPoints(
+            input, u, fillElevation, settings.repairAutoPause
+        ) { sampleReferenceOnePass(it) }
+            .map {
+            InsertedPoint(
+                it.afterIndex, it.lat, it.lon, it.ele, it.time,
+                it.speedMetersPerSecond, it.cadence, it.hr, it.power
+            )
+        }
         val afterDeviation = deviationFromReference(
             lat, lon, inserted, max(300.0, threshold * 4.0)
         )

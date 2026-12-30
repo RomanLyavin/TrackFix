@@ -33,7 +33,9 @@ data class GpxPoint(
     val cumulativeDistanceMeters: Double?,
     val element: Element,
     val segmentIndex: Int,
-    val cadence: Int? = null
+    val cadence: Int? = null,
+    val hr: Int? = null,
+    val power: Double? = null
 ) {
     fun toTrackPoint(): TrackPoint = TrackPoint(
         lat = lat,
@@ -43,7 +45,9 @@ data class GpxPoint(
         speedMetersPerSecond = speedMetersPerSecond,
         cumulativeDistanceMeters = cumulativeDistanceMeters,
         cadence = cadence,
-        segmentIndex = segmentIndex
+        segmentIndex = segmentIndex,
+        hr = hr,
+        power = power
     )
 }
 
@@ -97,7 +101,9 @@ object GpxCodec {
                 cumulativeDistanceMeters = descendantDouble(element, "distance"),
                 element = element,
                 segmentIndex = pair.second,
-                cadence = descendantInt(element, "cad")
+                cadence = descendantInt(element, "cad"),
+                hr = descendantInt(element, "hr"),
+                power = descendantDouble(element, "power")
             )
         }
 
@@ -145,39 +151,6 @@ object GpxCodec {
         }
         result.add(current)
         return result
-    }
-
-    /**
-     * Removed unrecorded gaps split the track into separate `<trkseg>`
-     * elements so no consumer draws a straight chord across the missing
-     * section.
-     */
-    fun applySegmentBreaks(file: GpxFile, breaks: List<Int>) {
-        if (breaks.isEmpty()) return
-        for (breakIndex in breaks.sorted()) {
-            val point = file.points.getOrNull(breakIndex) ?: continue
-            val trkpt = point.element
-            val segment = trkpt.parentNode as? Element ?: continue
-            if (localName(segment) != "trkseg") continue
-            val track = segment.parentNode as? Element ?: continue
-            val hasPointBefore = trkpt.previousSibling != null
-            if (!hasPointBefore) continue
-            val newSegment = segment.cloneNode(false) as Element
-            val moving = ArrayList<Node>()
-            var node: Node? = trkpt
-            while (node != null) {
-                if (node !== trkpt && node.nodeType == Node.TEXT_NODE) {
-                    node = node.nextSibling
-                    continue
-                }
-                moving.add(node)
-                node = node.nextSibling
-            }
-            if (moving.none { it is Element && localName(it) == "trkpt" }) continue
-            for (item in moving) segment.removeChild(item)
-            for (item in moving) newSegment.appendChild(item)
-            track.insertBefore(newSegment, segment.nextSibling)
-        }
     }
 
     fun applyFixes(file: GpxFile, result: FixResult) {
@@ -271,6 +244,37 @@ object GpxCodec {
         }
         time.textContent = point.time.toString()
         trkpt.appendChild(time)
+        val hasSensors = point.speedMetersPerSecond != null || point.cadence != null ||
+            point.hr != null || point.power != null
+        if (hasSensors) {
+            fun extension(name: String): Element = if (namespaceUri.isNullOrBlank()) {
+                document.createElement(name)
+            } else {
+                document.createElementNS(namespaceUri, name)
+            }
+            val extensions = extension("extensions")
+            point.speedMetersPerSecond?.let {
+                val speed = extension("speed")
+                speed.textContent = String.format(Locale.US, "%.3f", it)
+                extensions.appendChild(speed)
+            }
+            point.cadence?.let {
+                val cadence = extension("cad")
+                cadence.textContent = it.toString()
+                extensions.appendChild(cadence)
+            }
+            point.hr?.let {
+                val hr = extension("hr")
+                hr.textContent = it.toString()
+                extensions.appendChild(hr)
+            }
+            point.power?.let {
+                val power = extension("power")
+                power.textContent = Math.round(it).toString()
+                extensions.appendChild(power)
+            }
+            trkpt.appendChild(extensions)
+        }
         return trkpt
     }
 

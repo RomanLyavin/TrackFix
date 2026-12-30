@@ -141,7 +141,9 @@ data class TrackPoint(
     val speedMetersPerSecond: Double? = null,
     val cumulativeDistanceMeters: Double? = null,
     val cadence: Int? = null,
-    val segmentIndex: Int = 0
+    val segmentIndex: Int = 0,
+    val hr: Int? = null,
+    val power: Double? = null
 ) {
     val hasCoordinates: Boolean get() = Geo.isValidCoordinate(lat, lon)
 }

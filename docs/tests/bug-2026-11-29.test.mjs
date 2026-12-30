@@ -73,30 +73,27 @@ for (let index = 1; index < output.points.length; index++) {
 }
 assert.ok(maxStep < 50.0, `follow max step ${maxStep} m must not bridge a whole GPS gap`);
 
-// Ordinary repair removes unrecorded gaps of a sensor-bearing track instead
-// of filling them with synthetic sensor-less points.
-assert.equal(normal.stats.insertedPoints, 0, 'unrecorded gaps are removed, not filled');
-assert.equal(normal.stats.totalPoints, 5270);
+// The rebuilt normal repair also covers the whole reference: long recording
+// gaps are filled with intermediate reference points instead of chords.
+assert.ok(
+  normal.stats.distanceAfter >= referenceLength * 0.9 &&
+    normal.stats.distanceAfter <= referenceLength * 1.1,
+  `normal distance ${normal.stats.distanceAfter} must cover the reference ${referenceLength}`
+);
+assert.ok(normal.stats.insertedPoints > 0, 'long gaps get intermediate points');
+assert.equal(normal.stats.totalPoints, 5270 + normal.stats.insertedPoints);
 const normalOutput = parseTrack(new TextEncoder().encode(normal.outputText), 'normal.gpx');
-assert.equal(normalOutput.points.length, 5270);
-const normalSegments = new Set(normalOutput.points.map((p) => p.segmentIndex));
-assert.ok(normalSegments.size > 1, `gaps split the track into segments (${normalSegments.size})`);
-let normalSegmentDistance = 0;
+assert.equal(normalOutput.points.length, normal.stats.totalPoints);
 let normalMaxStep = 0;
 for (let index = 1; index < normalOutput.points.length; index++) {
   const previous = normalOutput.points[index - 1];
   const current = normalOutput.points[index];
-  if (previous.segmentIndex !== current.segmentIndex) continue;
   if (!Geo.isValidCoordinate(previous.lat, previous.lon) ||
       !Geo.isValidCoordinate(current.lat, current.lon)) continue;
-  const step = Geo.distanceMeters(previous.lat, previous.lon, current.lat, current.lon);
-  normalSegmentDistance += step;
-  normalMaxStep = Math.max(normalMaxStep, step);
+  normalMaxStep = Math.max(normalMaxStep, Geo.distanceMeters(
+    previous.lat, previous.lon, current.lat, current.lon
+  ));
 }
-assert.ok(
-  Math.abs(normalSegmentDistance - normal.stats.distanceAfter) < 1.0,
-  `normal distance ${normal.stats.distanceAfter} must exclude removed gaps (${normalSegmentDistance})`
-);
 assert.ok(normalMaxStep < 200.0, `normal max step ${normalMaxStep} m must not bridge a whole gap`);
 
 console.log(

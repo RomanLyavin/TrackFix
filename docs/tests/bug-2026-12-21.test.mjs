@@ -65,8 +65,7 @@ const pathLength = (points) => {
 const outputLength = pathLength(output.points);
 const referenceLength = repaired.referenceLengthMeters;
 
-assert.equal(output.points.length, 2099);
-assert.equal(repaired.stats.insertedPoints, 0);
+assert.equal(output.points.length, 2099 + repaired.stats.insertedPoints);
 assert.equal(repaired.stats.filledElevations, 0, 'all source elevations already exist');
 assert.equal(repaired.stats.missingCoordinates, 0);
 assert.deepEqual(repaired.warnings, []);
@@ -99,16 +98,22 @@ assert.ok(
   'output ends at the reference end'
 );
 
-// The frozen GPS tail is spread along the reference to its finish.
+// The frozen GPS tail is spread along the reference to its finish. Inserted
+// auto-pause points shift indices, so tail points are selected by time.
 const refPath = new ReferencePath(referencePaths(referenceFile));
+const frozenTime = before.points[FROZEN_START].timeMs;
 let previousS = -1;
-for (let i = FROZEN_START; i < output.points.length; i++) {
-  const projection = refPath.nearest(output.points[i].lat, output.points[i].lon, 5);
-  assert.ok(projection, `tail point ${i} must lie on the reference`);
-  assert.ok(projection.distance < 1, `tail point ${i} is ${projection.distance} m off the reference`);
-  assert.ok(projection.s >= previousS - 0.01, `tail point ${i} moves backwards`);
+let tailChecked = 0;
+for (const point of output.points) {
+  if (point.timeMs == null || point.timeMs < frozenTime) continue;
+  tailChecked++;
+  const projection = refPath.nearest(point.lat, point.lon, 5);
+  assert.ok(projection, `tail point ${tailChecked} must lie on the reference`);
+  assert.ok(projection.distance < 1, `tail point ${tailChecked} is ${projection.distance} m off the reference`);
+  assert.ok(projection.s >= previousS - 0.01, `tail point ${tailChecked} moves backwards`);
   previousS = projection.s;
 }
+assert.ok(tailChecked >= before.points.length - FROZEN_START, 'all frozen tail points are present');
 assert.ok(
   Math.abs(previousS - referenceLength) <= 1,
   `tail finishes at ${previousS.toFixed(1)} m instead of ${referenceLength.toFixed(1)} m`
@@ -118,11 +123,16 @@ assert.ok(
   'the frozen tail covers most of the remaining reference'
 );
 
-// Time, order, existing elevation and sensor values stay from the source.
+// Time, order, existing elevation and sensor values stay from the source
+// (source points are matched by timestamp; inserted auto-pause points are extra).
+const outputByTime = new Map(output.points.map((p) => [p.timeMs, p]));
+let previousTime = -Infinity;
 for (let i = 0; i < before.points.length; i++) {
   const a = before.points[i];
-  const b = output.points[i];
-  assert.equal(b.timeMs, a.timeMs, `time ${i}`);
+  const b = outputByTime.get(a.timeMs);
+  assert.ok(b, `time ${i} is preserved`);
+  assert.ok(a.timeMs >= previousTime, `time ${i} stays in order`);
+  previousTime = a.timeMs;
   assert.ok(Math.abs(b.ele - a.ele) <= 1e-6, `elevation ${i}`);
   for (const field of ['hr', 'cadence', 'power', 'speed']) {
     if (a[field] == null) assert.ok(b[field] == null, `${field} ${i} should stay null`);

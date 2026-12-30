@@ -146,23 +146,77 @@ for (const detectPauses of [false, true]) {
     maxShift < 15.0,
     `pauses=${detectPauses} 07:13-07:15 output shifted ${maxShift.toFixed(1)} m from source`
   );
-  // The unrecorded 05:23:25-05:32:58 section (no readings at all) is removed
-  // instead of being filled with sensor-less points; the distance stays within
-  // the sensor error (sensor distance 56.84 km, 5-10% tolerance).
-  assert.equal(result.stats.insertedPoints, 0, 'no synthetic points in sensor-less gaps');
+  // The unrecorded 05:23:25-05:32:58 section is filled along the reference
+  // (the triangle legs on the reference), so the route is connected from
+  // start to finish with no coordinate jump and no straight chord.
+  assert.ok(result.stats.insertedPoints > 0, 'gaps are filled along the reference');
   assert.equal(
     result.stats.totalPoints,
-    source.points.length - (result.stats.pausePointsExcluded || 0),
-    'only recorded source points are kept'
+    source.points.length - (result.stats.pausePointsExcluded || 0) + result.stats.insertedPoints,
+    'point count matches the inserted gap points'
   );
-  const removedFrom = Date.parse('2026-06-06T05:23:26+03:00');
-  const removedTo = Date.parse('2026-06-06T05:32:57+03:00');
+  const gapStart = Date.parse('2026-06-06T05:23:25+03:00');
+  const gapEnd = Date.parse('2026-06-06T05:32:58+03:00');
+  const gapPoints = output.filter((p) => p.timeMs > gapStart && p.timeMs < gapEnd);
+  assert.ok(gapPoints.length > 500, `gap points ${gapPoints.length}`);
+  // Sensor readings of the surrounding points are bridged across the filled
+  // auto-pause section (no sensor gaps in the repaired track).
+  const parsedOutput = parseTrack(
+    new TextEncoder().encode(result.outputText), 'output.gpx'
+  ).points;
+  const filledSensors = parsedOutput.filter((p) => p.timeMs > gapStart && p.timeMs < gapEnd);
   assert.ok(
-    output.every((p) => p.timeMs < removedFrom || p.timeMs > removedTo),
-    'no output point inside the unrecorded 05:23-05:32 section'
+    filledSensors.every((p) =>
+      Number.isFinite(p.hr) && Number.isFinite(p.cadence) &&
+      Number.isFinite(p.power) && Number.isFinite(p.speed)),
+    'auto-pause points carry bridged heart rate, cadence, power and speed'
+  );
+  const firstIndex = parsedOutput.findIndex((p) => p.timeMs > gapStart && p.timeMs < gapEnd);
+  const lastIndex = parsedOutput.findLastIndex((p) => p.timeMs > gapStart && p.timeMs < gapEnd);
+  const beforeGap = parsedOutput[firstIndex - 1];
+  const afterGap = parsedOutput[lastIndex + 1];
+  const within = (value, a, b) =>
+    value >= Math.min(a, b) - 1 && value <= Math.max(a, b) + 1;
+  for (const p of filledSensors) {
+    assert.ok(within(p.hr, beforeGap.hr, afterGap.hr), `gap hr ${p.hr}`);
+    assert.ok(within(p.cadence, beforeGap.cadence, afterGap.cadence), `gap cadence ${p.cadence}`);
+    assert.ok(within(p.power, beforeGap.power, afterGap.power), `gap power ${p.power}`);
+    assert.ok(p.speed > 0.5 && p.speed < 9, `gap speed ${p.speed}`);
+  }
+  // No large coordinate jump anywhere in the repaired track.
+  if (!detectPauses) {
+    let maxStep = 0;
+    for (let i = 1; i < output.length; i++) {
+      const step = Geo.distanceMeters(
+        output[i - 1].lat, output[i - 1].lon, output[i].lat, output[i].lon
+      );
+      if (step > maxStep) maxStep = step;
+    }
+    assert.ok(maxStep < 45, `max coordinate step ${maxStep.toFixed(1)} m`);
+  }
+  // The gap follows the reference triangle (catheti), not the straight chord
+  // between its ends.
+  const gapStartPoint = source.points.find((p) => p.timeMs === gapStart);
+  const gapEndPoint = source.points.find((p) => p.timeMs === gapEnd);
+  const outputStart = output.find((p) => p.timeMs === gapStart);
+  const outputEnd = output.find((p) => p.timeMs === gapEnd);
+  const a = outputStart || gapStartPoint;
+  const b = outputEnd || gapEndPoint;
+  const dx = b.lon - a.lon;
+  const dy = b.lat - a.lat;
+  const chordLen = Math.hypot(dx, dy);
+  let maxOffChord = 0;
+  for (const p of gapPoints) {
+    const off = Math.abs((p.lon - a.lon) * dy - (p.lat - a.lat) * dx) / chordLen;
+    if (off > maxOffChord) maxOffChord = off;
+  }
+  // Convert degrees to metres (roughly) for the threshold check.
+  assert.ok(
+    maxOffChord * 111320 > 150,
+    `gap deviates from the straight chord by ${(maxOffChord * 111320).toFixed(0)} m`
   );
   assert.ok(
-    result.stats.distanceAfter > 51000 && result.stats.distanceAfter < 57000,
+    result.stats.distanceAfter > 54000 && result.stats.distanceAfter < 57000,
     `pauses=${detectPauses} distance ${result.stats.distanceAfter.toFixed(0)} m`
   );
 
@@ -210,4 +264,60 @@ for (const detectPauses of [false, true]) {
     `20s=${(maxWindowSpeed(output, 20).speed * 3.6).toFixed(1)}km/h ` +
     `shift=${maxShift.toFixed(1)}m distance=${result.stats.distanceAfter.toFixed(0)}m`
   );
+}
+
+// "Попробовать исправить автопаузу" checked (default): the unrecorded
+// auto-pause section is continued along the reference at the average speed of
+// that section (reference triangle legs, connected, no chord).
+{
+  const result = processTrack(
+    sourceBytes, 'bug_20260606_source.fit',
+    referenceBytes, 'bug_20260606_reference.gpx',
+    { ...baseSettings, detectPauses: false, repairAutoPause: true }
+  );
+  const output = parseGpx(result.outputText).filter((p) => Number.isFinite(p.timeMs));
+  const gapStart = Date.parse('2026-06-06T05:23:25+03:00');
+  const gapEnd = Date.parse('2026-06-06T05:32:58+03:00');
+  let gapDistance = 0;
+  let gapPoints = 0;
+  for (let i = 1; i < output.length; i++) {
+    const a = output[i - 1];
+    const b = output[i];
+    if (a.timeMs < gapStart || b.timeMs > gapEnd) continue;
+    gapDistance += Geo.distanceMeters(a.lat, a.lon, b.lat, b.lon);
+    gapPoints++;
+  }
+  const gapSeconds = (gapEnd - gapStart) / 1000;
+  const averageSpeed = gapDistance / gapSeconds;
+  assert.ok(gapPoints > 500, `auto-pause gap points ${gapPoints}`);
+  assert.ok(
+    averageSpeed > 2.5 && averageSpeed < 4.5,
+    `auto-pause average speed ${averageSpeed.toFixed(2)} m/s along the reference`
+  );
+  assert.ok(gapDistance > 1800 && gapDistance < 2300, `auto-pause path ${gapDistance.toFixed(0)} m`);
+
+  // Unchecked: no synthetic points are added into the auto-pause gap.
+  const noRepair = processTrack(
+    sourceBytes, 'bug_20260606_source.fit',
+    referenceBytes, 'bug_20260606_reference.gpx',
+    { ...baseSettings, detectPauses: false, repairAutoPause: false }
+  );
+  assert.equal(noRepair.stats.insertedPoints, 0, 'auto-pause repair disabled');
+  const noRepairPoints = parseGpx(noRepair.outputText).filter((p) => Number.isFinite(p.timeMs));
+  assert.ok(
+    noRepairPoints.every((p) => p.timeMs <= gapStart || p.timeMs >= gapEnd),
+    'no points inside the auto-pause gap when repair is disabled'
+  );
+  console.log(
+    `AUTOPAUSE_REPAIR points=${gapPoints} avg=${(averageSpeed * 3.6).toFixed(1)}km/h path=${gapDistance.toFixed(0)}m`
+  );
+}
+
+// The new checkbox is wired in the web UI.
+{
+  const html = fs.readFileSync(path.resolve(here, '../index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.resolve(here, '../app.js'), 'utf8');
+  assert.ok(html.includes('id="repair-autopause"'), 'auto-pause repair checkbox');
+  assert.ok(html.includes('попробовать исправить автопаузу'), 'auto-pause checkbox label');
+  assert.ok(appJs.includes('repairAutoPause'), 'auto-pause checkbox is passed to the fixer');
 }

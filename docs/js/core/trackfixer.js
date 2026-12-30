@@ -26,6 +26,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   fillMissingElevation: true,
   followReference: false,
   detectPauses: false,
+  repairAutoPause: true,
   maxSpeedMetersPerSecond: 60.0,
   activityType: null,
   speedLimitMetersPerSecond: null
@@ -140,10 +141,7 @@ function deviationFromReference(reference, lat, lon, inserted, searchRadius) {
   return { maximum, capped };
 }
 
-function makeResult(
-  lat, lon, ele, coordinateChanged, elevationFilled, stats, warnings,
-  inserted = [], segmentBreaks = []
-) {
+function makeResult(lat, lon, ele, coordinateChanged, elevationFilled, stats, warnings, inserted = []) {
   return {
     lat,
     lon,
@@ -152,8 +150,7 @@ function makeResult(
     elevationFilled,
     stats,
     warnings: Array.from(warnings),
-    inserted,
-    segmentBreaks
+    inserted
   };
 }
 
@@ -490,60 +487,77 @@ function derivedDistancePrefix(points, limit) {
  * per recorded second at most, timestamps interpolated linearly, no invented
  * sensor data.
  */
+function bridgeSensorValue(first, second, frac) {
+  const a = finite(first) ? first : null;
+  const b = finite(second) ? second : null;
+  if (a === null && b === null) return null;
+  if (a === null) return b;
+  if (b === null) return a;
+  return a + (b - a) * frac;
+}
+
 function buildGapPoints(
-  points, progress, sampleAt, fillElevation, skipGapAfter = null, allowFill = true
+  points, progress, sampleAt, fillElevation, skipGapAfter = null, allowAutoPause = true
 ) {
   const inserted = [];
-  // A track with sensor readings (speed/cadence/power/heart rate) must not
-  // get invented sensor-less sections: a gap between records has no readings
-  // and is left empty instead of being filled with synthetic points.
-  if (!allowFill) return inserted;
+  // "Try to repair auto-pause" (repairAutoPause): sections without sensor
+  // readings are continued along the reference at the average speed of that
+  // section, from the auto-pause start time to its end time.  The sensor
+  // readings of the surrounding points (heart rate, cadence, power) are
+  // bridged across the filled section so the output has no sensor gaps.
+  // Without this option no synthetic points are added into such gaps.
+  if (!allowAutoPause) return inserted;
   for (let i = 1; i < points.length; i++) {
-    const dt = secondsBetween(points[i - 1].timeMs, points[i].timeMs);
-    if (dt === null || dt < 15.0) continue;
+    const previous = points[i - 1];
+    const current = points[i];
+    const dt = secondsBetween(previous.timeMs, current.timeMs);
+    const segmentChanged = previous.segmentIndex !== current.segmentIndex;
+    const minGap = segmentChanged ? 5.0 : 15.0;
+    if (dt === null || dt < minGap) continue;
     const du = progress[i] - progress[i - 1];
     if (Math.abs(du) < 30.0) continue;
-    // A timer stop/start in a FIT file splits the track into trkseg and
-    // creates a gap between the segments.  Short auto-pause splits along
-    // the road are already fine; fill a cross-segment gap when it is long
-    // and the reference really detours between its ends (a straight chord
-    // would cut the loop — the visible "hypotenuse").
-    const segmentChanged = points[i].segmentIndex !== points[i - 1].segmentIndex;
     let detourFill = false;
-    if (segmentChanged) {
-      if (dt < 60.0) continue;
+    if (segmentChanged && dt >= 60.0) {
       const startVertex = sampleAt(progress[i - 1]);
       const endVertex = sampleAt(progress[i]);
-      if (!startVertex || !endVertex) continue;
-      if (!validCoordinate(startVertex.lat, startVertex.lon) ||
-          !validCoordinate(endVertex.lat, endVertex.lon)) continue;
-      const pathLength = Math.abs(du);
-      const chord = Geo.distanceMeters(
-        startVertex.lat, startVertex.lon, endVertex.lat, endVertex.lon
-      );
-      if (!(pathLength - chord >= 20.0 && chord < pathLength * 0.9)) continue;
-      detourFill = true;
+      if (startVertex && endVertex &&
+          validCoordinate(startVertex.lat, startVertex.lon) &&
+          validCoordinate(endVertex.lat, endVertex.lon)) {
+        const pathLength = Math.abs(du);
+        const chord = Geo.distanceMeters(
+          startVertex.lat, startVertex.lon, endVertex.lat, endVertex.lon
+        );
+        if (pathLength - chord >= 20.0 && chord < pathLength * 0.9) detourFill = true;
+      }
     }
     // A gap left by removed pause points is normally kept empty so pause time
-    // is not re-inserted into the output.  A long cross-segment timer stop
-    // across a reference detour is still filled: otherwise enabling "detect
-    // pauses" turns the route into a straight chord across the loop.
+    // is not re-inserted. A long cross-segment timer stop across a reference
+    // detour is still filled: otherwise "detect pauses" would turn the route
+    // into a straight chord across the loop.
     if (!detourFill && skipGapAfter && skipGapAfter.has(i - 1)) continue;
     const count = Math.min(2000, Math.max(1, Math.floor(dt)));
-    const totalMs = points[i].timeMs - points[i - 1].timeMs;
+    const totalMs = current.timeMs - previous.timeMs;
     if (!(totalMs > 0)) continue;
+    const averageSpeed = Math.round((Math.abs(du) / dt) * 1000) / 1000;
     for (let step = 1; step <= count; step++) {
       const frac = step / (count + 1);
       const uu = progress[i - 1] + du * frac;
       const vertex = sampleAt(uu);
       if (!vertex || !validCoordinate(vertex.lat, vertex.lon)) continue;
+      const hr = bridgeSensorValue(previous.hr, current.hr, frac);
+      const cadence = bridgeSensorValue(previous.cadence, current.cadence, frac);
+      const power = bridgeSensorValue(previous.power, current.power, frac);
       inserted.push({
         afterIndex: i - 1,
         lat: vertex.lat,
         lon: vertex.lon,
         ele: fillElevation ? (vertex.ele ?? null) : null,
-        timeMs: Math.round(points[i - 1].timeMs + totalMs * frac),
-        segmentIndex: points[i - 1].segmentIndex ?? 0,
+        timeMs: Math.round(previous.timeMs + totalMs * frac),
+        segmentIndex: previous.segmentIndex ?? 0,
+        speed: averageSpeed > 0 ? averageSpeed : null,
+        cadence: cadence === null ? null : Math.round(cadence),
+        hr: hr === null ? null : Math.round(hr),
+        power: power === null ? null : Math.round(power),
         _u: uu
       });
     }
@@ -568,21 +582,6 @@ function maxAllowedSpeedMetersPerSecond(cycling) {
  * median (±10 s) to count.  The result is the "the repaired track must not be
  * much faster than this" reference for the speed-repair pass.
  */
-function sensorReadingsCoverage(points) {
-  let timed = 0;
-  let withReading = 0;
-  for (let i = 0; i < points.length; i++) {
-    const point = points[i];
-    if (!finite(point.timeMs)) continue;
-    timed++;
-    const hasReading =
-      (finite(point.speed) && point.speed >= 0) ||
-      finite(point.cadence) || finite(point.power) || finite(point.hr);
-    if (hasReading) withReading++;
-  }
-  return timed >= 10 && withReading >= timed * 0.5;
-}
-
 function robustSensorMaxSpeed(points) {
   const samples = [];
   let timed = 0;
@@ -716,7 +715,8 @@ function followByReference(input, reference, settings, cycling, speedLimitStats)
   }
 
   const inserted = buildGapPoints(
-    input, s, sampleAt, fillElevation, settings.skipGapAfter
+    input, s, sampleAt, fillElevation, settings.skipGapAfter,
+    settings.repairAutoPause !== false
   );
   for (const entry of inserted) delete entry._u;
 
@@ -1335,29 +1335,9 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     i = end;
   }
 
-  const hasSensorReadings = sensorReadingsCoverage(input);
-  // Unrecorded gaps of a sensor-bearing track are removed: no synthetic
-  // points are inserted, and the output track is split into separate
-  // segments so consumers do not draw a straight chord across the gap.
-  const gapBreaks = [];
-  let statsSegments = null;
-  if (hasSensorReadings) {
-    statsSegments = new Array(n);
-    let shift = 0;
-    for (let i = 0; i < n; i++) {
-      if (i > 0) {
-        const dtGap = secondsBetween(input[i - 1].timeMs, input[i].timeMs);
-        if (dtGap !== null && dtGap >= 15.0) {
-          shift++;
-          gapBreaks.push(i);
-        }
-      }
-      statsSegments[i] = (input[i].segmentIndex ?? 0) + shift;
-    }
-  }
   const inserted = buildGapPoints(
     input, u, (value) => sampleRoute(route, value, closed), fillElevation,
-    settings.skipGapAfter, !hasSensorReadings
+    settings.skipGapAfter, settings.repairAutoPause !== false
   );
 
   // Speed repair ("размазать" a fast interval over slower neighbours):
@@ -1509,14 +1489,13 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
       maxDeviationAfterCapped: afterDeviation.capped,
       maxJumpBefore,
       distanceBefore,
-      distanceAfter: distanceWithInserted(outLat, outLon, inserted, statsSegments),
+      distanceAfter: distanceWithInserted(outLat, outLon, inserted),
       speedLimit: speedLimitStats,
       reconstructedCoordinates: hasAnyCoordinate ? 0 : changedTotal,
       insertedPoints: inserted.length
     }),
     warnings,
-    inserted,
-    gapBreaks
+    inserted
   );
 }
 
@@ -1644,6 +1623,9 @@ export function fixTrack(input, reference, settings = {}) {
     detectPauses: settings.detectPauses === undefined
       ? DEFAULT_SETTINGS.detectPauses
       : Boolean(settings.detectPauses),
+    repairAutoPause: settings.repairAutoPause === undefined
+      ? DEFAULT_SETTINGS.repairAutoPause
+      : Boolean(settings.repairAutoPause),
     maxSpeedMetersPerSecond: finite(settings.maxSpeedMetersPerSecond)
       ? settings.maxSpeedMetersPerSecond
       : DEFAULT_SETTINGS.maxSpeedMetersPerSecond,
