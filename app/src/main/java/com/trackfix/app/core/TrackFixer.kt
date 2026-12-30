@@ -491,7 +491,6 @@ class TrackFixer(
         for (i in 1 until points.size) {
             val prev = points[i - 1]
             val current = points[i]
-            if (prev.segmentIndex != current.segmentIndex) continue
             if (skipGapAfter != null && i - 1 < skipGapAfter.size && skipGapAfter[i - 1]) continue
             val t0 = timeMs(prev) ?: continue
             val t1 = timeMs(current) ?: continue
@@ -499,6 +498,25 @@ class TrackFixer(
             if (dt < 15.0) continue
             val du = progress[i] - progress[i - 1]
             if (abs(du) < 30.0) continue
+            // A timer stop/start in a FIT file splits the track into trkseg
+            // and creates a gap between the segments. Short auto-pause splits
+            // along the road are already fine; fill a cross-segment gap when
+            // it is long and the reference really detours between its ends
+            // (a straight chord would cut the loop — the "hypotenuse").
+            if (prev.segmentIndex != current.segmentIndex) {
+                if (dt < 60.0) continue
+                val startVertex = sampleAt(progress[i - 1]) ?: continue
+                val endVertex = sampleAt(progress[i]) ?: continue
+                if (!Geo.isValidCoordinate(startVertex.lat, startVertex.lon) ||
+                    !Geo.isValidCoordinate(endVertex.lat, endVertex.lon)
+                ) continue
+                val pathLength = abs(du)
+                val chord = Geo.distanceMeters(
+                    startVertex.lat, startVertex.lon,
+                    endVertex.lat, endVertex.lon
+                )
+                if (!(pathLength - chord >= 20.0 && chord < pathLength * 0.9)) continue
+            }
             val count = min(2000, max(1, kotlin.math.floor(dt).toInt()))
             for (step in 1..count) {
                 val frac = step.toDouble() / (count + 1)

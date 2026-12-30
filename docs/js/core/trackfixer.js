@@ -452,12 +452,30 @@ function derivedDistancePrefix(points, limit) {
 function buildGapPoints(points, progress, sampleAt, fillElevation, skipGapAfter = null) {
   const inserted = [];
   for (let i = 1; i < points.length; i++) {
-    if (points[i].segmentIndex !== points[i - 1].segmentIndex) continue;
     if (skipGapAfter && skipGapAfter.has(i - 1)) continue;
     const dt = secondsBetween(points[i - 1].timeMs, points[i].timeMs);
     if (dt === null || dt < 15.0) continue;
     const du = progress[i] - progress[i - 1];
     if (Math.abs(du) < 30.0) continue;
+    // A timer stop/start in a FIT file splits the track into trkseg and
+    // creates a gap between the segments.  Short auto-pause splits along
+    // the road are already fine; fill a cross-segment gap when it is long
+    // and the reference really detours between its ends (a straight chord
+    // would cut the loop — the visible "hypotenuse").
+    const segmentChanged = points[i].segmentIndex !== points[i - 1].segmentIndex;
+    if (segmentChanged) {
+      if (dt < 60.0) continue;
+      const startVertex = sampleAt(progress[i - 1]);
+      const endVertex = sampleAt(progress[i]);
+      if (!startVertex || !endVertex) continue;
+      if (!validCoordinate(startVertex.lat, startVertex.lon) ||
+          !validCoordinate(endVertex.lat, endVertex.lon)) continue;
+      const pathLength = Math.abs(du);
+      const chord = Geo.distanceMeters(
+        startVertex.lat, startVertex.lon, endVertex.lat, endVertex.lon
+      );
+      if (!(pathLength - chord >= 20.0 && chord < pathLength * 0.9)) continue;
+    }
     const count = Math.min(2000, Math.max(1, Math.floor(dt)));
     const totalMs = points[i].timeMs - points[i - 1].timeMs;
     if (!(totalMs > 0)) continue;
@@ -472,7 +490,7 @@ function buildGapPoints(points, progress, sampleAt, fillElevation, skipGapAfter 
         lon: vertex.lon,
         ele: fillElevation ? (vertex.ele ?? null) : null,
         timeMs: Math.round(points[i - 1].timeMs + totalMs * frac),
-        segmentIndex: points[i].segmentIndex,
+        segmentIndex: points[i - 1].segmentIndex ?? 0,
         _u: uu
       });
     }

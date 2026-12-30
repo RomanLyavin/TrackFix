@@ -199,8 +199,9 @@ object GpxCodec {
         val byAfter = inserted.groupBy { it.afterIndex }
         for (source in file.points) {
             val additions = byAfter[source.index] ?: continue
-            val next = file.points.getOrNull(source.index + 1)
-            if (next != null && next.segmentIndex != source.segmentIndex) continue
+            // Gap points stay in the source point's trkseg.  A FIT timer
+            // stop/start closes that segment right after the source point,
+            // so the filled gap is appended before the segment ends.
             var anchor: Node = source.element
             for (point in additions.sortedBy { it.time }) {
                 val element = createTrackPoint(file, point)
