@@ -267,6 +267,8 @@ a:hover { text-decoration: underline; }
 }
 .file-name { color: var(--brand-dark); font-weight: 650; overflow-wrap: anywhere; }
 .file-drop small { color: var(--text-tertiary); }
+.file-column { display: flex; flex-direction: column; min-width: 0; }
+.file-column .file-drop { flex: 1; }
 
 .track-preview {
   margin-top: 10px;
@@ -410,6 +412,8 @@ a:hover { text-decoration: underline; }
 .preview-panel canvas[data-preview-map].is-dragging,
 .track-preview canvas[data-preview-map].is-dragging { cursor: grabbing; }
 .track-preview-map { pointer-events: auto; }
+.preview-pan { display: inline-flex; align-items: center; gap: 4px; }
+.track-preview .preview-caption { margin-bottom: 6px; }
 
 .settings-row {
   display: flex;

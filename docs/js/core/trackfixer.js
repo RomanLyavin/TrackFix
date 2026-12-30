@@ -534,6 +534,44 @@ function maxAllowedSpeedMetersPerSecond(cycling) {
   return cycling ? 100.0 / 3.6 : 45.0 / 3.6;
 }
 
+/**
+ * Maximum real speed reported by the track's speed sensor (FIT speed /
+ * GPX speed extension), or null when the recording has no speed sensor data.
+ *
+ * Single glitch readings (for example a stale high value right after a timer
+ * pause) are ignored: a sample must stay within 2.5x of the local speed
+ * median (±10 s) to count.  The result is the "the repaired track must not be
+ * much faster than this" reference for the speed-repair pass.
+ */
+function robustSensorMaxSpeed(points) {
+  const samples = [];
+  let timed = 0;
+  for (let i = 0; i < points.length; i++) {
+    if (!finite(points[i].timeMs)) continue;
+    timed++;
+    const speed = points[i].speed;
+    if (!finite(speed) || speed < 0) continue;
+    samples.push({ t: points[i].timeMs, v: speed });
+  }
+  // Speed sensor data must cover the recording (a few stray speed columns in
+  // an otherwise sensor-less file do not describe the whole workout).
+  if (samples.length < 10 || samples.length < timed * 0.5) return null;
+  let best = null;
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (s.v <= 0) continue;
+    const near = [];
+    for (let j = 0; j < samples.length; j++) {
+      if (Math.abs(samples[j].t - s.t) <= 10000) near.push(samples[j].v);
+    }
+    near.sort((a, b) => a - b);
+    const median = near[near.length >> 1];
+    if (s.v > 2.5 * Math.max(median, 0.5) + 1.0) continue;
+    if (best === null || s.v > best) best = s.v;
+  }
+  return best;
+}
+
 // ---------------------------------------------------------------------------
 // Mode A: follow the reference ("полностью из эталона")
 // ---------------------------------------------------------------------------
@@ -736,6 +774,13 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
   const maxJumpBefore = maxConsecutiveDistance(lat, lon, valid);
 
   const maxSpeed = maxAllowedSpeedMetersPerSecond(cycling);
+  // A repaired interval must not be much faster than the fastest real speed
+  // reported by the track's speed sensor (with a 10% margin for sensor error).
+  // Without sensor data the old activity limit stays in force.
+  const sensorMaxSpeed = robustSensorMaxSpeed(input);
+  const smoothLimit = sensorMaxSpeed !== null
+    ? Math.min(maxSpeed, Math.max(sensorMaxSpeed * 1.1, 4.0))
+    : maxSpeed;
   const D = derivedDistancePrefix(input, maxSpeed);
   const totalD = D[n - 1] - D[0];
   const baseScale = totalD > 1.0 ? L / totalD : 1.0;
@@ -794,9 +839,107 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
       const speedNeeded = dtLast !== null && dtLast > 0.1 && proj
         ? (dir * (proj.u - lastU)) / dtLast : 0.0;
       const movesForward = proj && (dir > 0 ? proj.u >= lastU - 1.0 : proj.u <= lastU + 1.0);
-      if (proj && proj.distance <= snapRadius && movesForward &&
-          speedNeeded >= -0.05 &&
-          !(dtLast !== null && dtLast > 0.1 && speedNeeded > progressLimit * 1.05)) {
+      const tooFast = dtLast !== null && dtLast > 0.1 &&
+        speedNeeded > progressLimit * 1.05;
+      const localAccepted = proj && proj.distance <= snapRadius && movesForward &&
+        speedNeeded >= -0.05 && !tooFast;
+      // Reference routes often pass the same road twice (out-and-back spurs,
+      // repeated laps, loops).  If the current branch stops matching the
+      // source while another, later part of the reference lies exactly under
+      // the source track, switch to that later branch instead of stretching
+      // the progress along the wrong branch at an impossible speed.  The
+      // overlapping part is re-projected onto the new branch so no straight
+      // interpolation jumps across the skipped loop.
+      const suspectBranch = localAccepted && proj &&
+        proj.distance > Math.max(threshold * 1.5, 15.0);
+      if (suspectBranch && !afterGap) {
+        const improveLimit = Math.max(threshold * 2.0, 20.0);
+        const forwardCandidates = reference.nearestCandidates(
+          input[i].lat, input[i].lon, snapRadius, 16
+        ).filter((c) => (dir > 0 ? c.s >= lastU - 1.0 : c.s <= lastU + 1.0));
+        let best = null;
+        // The sensor distance gives the expected progress at this moment; a
+        // candidate far ahead of it is just another lap copy of the same
+        // closed route (identical stadium laps), not the continuation after a
+        // skipped loop.
+        const expectedHere = seedS + dir * Math.max(0.0, D[i] - D[seedIndex]) * baseScale;
+        const progressTolerance = Math.max(threshold * 5.0, 0.05 * Math.abs(expectedHere - seedS));
+        for (const c of forwardCandidates) {
+          if (proj && c.distance > proj.distance * 0.6) continue;
+          if (Math.abs(dir * (c.s - expectedHere)) > progressTolerance) continue;
+          if (!best || c.distance < best.distance) best = c;
+        }
+        if (best && best.distance <= improveLimit && !afterGap &&
+            (!proj || best.distance < proj.distance * 0.6)) {
+          // Confirm the new branch with the next few valid source points so a
+          // single stray GPS fix cannot make the track jump ahead.
+          let confirmU = best.s;
+          let confirmD = D[i];
+          let confirmed = 0;
+          for (let j = i + 1; j < n && confirmed < 3; j++) {
+            if (!valid[j] || frozen[j]) continue;
+            const pred = confirmU + dir * Math.max(0.0, D[j] - confirmD) * baseScale;
+            const pr = projectNear(
+              route, pred, input[j].lat, input[j].lon,
+              Math.max(50.0, threshold * 4.0)
+            );
+            if (!pr || pr.distance > improveLimit ||
+                dir * (pr.u - confirmU) < -1.0) break;
+            confirmed++;
+            confirmU = pr.u;
+            confirmD = D[j];
+          }
+          if (confirmed >= 2) {
+            let remapStart = i;
+            let nextU = best.s;
+            const overlapRadius = Math.max(threshold * 3.0, 30.0);
+            const backTol = Math.max(60.0, threshold * 5.0);
+            const maxRemapSeconds = 300.0;
+            for (let k = i - 1; k >= seedIndex; k--) {
+              if (!valid[k] || frozen[k]) continue;
+              if (!finite(input[k].timeMs) || !finite(input[k + 1].timeMs)) break;
+              const dtStep = (input[k + 1].timeMs - input[k].timeMs) / 1000.0;
+              if (!(dtStep > 0) || dtStep > 15.0) break;
+              if ((input[i].timeMs - input[k].timeMs) / 1000.0 > maxRemapSeconds) break;
+              const predU = nextU - dir * Math.max(0.0, D[i] - D[k]) * baseScale;
+              const pr = projectNear(
+                route, predU, input[k].lat, input[k].lon, backTol
+              );
+              if (!pr || pr.distance > overlapRadius) break;
+              const backMoved = dir * (nextU - pr.u);
+              if (backMoved < -1.0) break;
+              if (dtStep > 0.1 && backMoved / dtStep > progressLimit * 1.05) break;
+              nextU = pr.u;
+              u[k] = pr.u;
+              if (!waypoint[k]) {
+                waypoint[k] = true;
+                waypoints++;
+              }
+              waypointDist[k] = pr.distance;
+              remapStart = k;
+            }
+            u[i] = best.s;
+            waypoint[i] = true;
+            waypointDist[i] = best.distance;
+            waypoints++;
+            const spanDt = (input[i].timeMs - input[remapStart].timeMs) / 1000.0;
+            const spanDist = dir * (best.s - nextU);
+            if (spanDt > 0 && spanDist >= 0) {
+              lastMoveTime += spanDt;
+              lastMoveDist += spanDist;
+            }
+            lastIdx = i;
+            lastU = best.s;
+            scaleIdx = i;
+            scaleU = best.s;
+            kSamples.length = 0;
+            kSamples.push(baseScale, baseScale, baseScale);
+            k = baseScale;
+            continue;
+          }
+        }
+      }
+      if (localAccepted) {
         const baseD = D[i] - D[scaleIdx];
         const dtScale = secondsBetween(input[scaleIdx].timeMs, input[i].timeMs);
         if (baseD >= 10.0 && dtScale !== null && dtScale > 0.3) {
@@ -1103,7 +1246,7 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
       const dt = (seq[k].t - seq[k - 1].t) / 1000.0;
       if (!(dt > 0)) continue;
       const meters = Geo.distanceMeters(seq[k - 1].lat, seq[k - 1].lon, seq[k].lat, seq[k].lon);
-      if (meters / dt <= maxSpeed) continue;
+      if (meters / dt <= smoothLimit) continue;
       let Lw = Math.max(0, k - 2);
       let Rw = Math.min(seq.length - 1, k + 1);
       if (Rw - Lw < 2) {
@@ -1113,7 +1256,7 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
       const windowSpeed = () => Math.abs(seq[Rw].u - seq[Lw].u) /
         Math.max(0.001, (seq[Rw].t - seq[Lw].t) / 1000.0);
       let guard = 0;
-      while (windowSpeed() > maxSpeed * 0.92 && guard++ < seq.length) {
+      while (windowSpeed() > smoothLimit * 0.92 && guard++ < seq.length) {
         const leftOk = Lw > 0;
         const rightOk = Rw < seq.length - 1;
         if (!leftOk && !rightOk) break;

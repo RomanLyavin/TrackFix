@@ -1,4 +1,4 @@
-import { WEB_VERSION } from './version.js?v=1.10.5';
+import { WEB_VERSION } from './version.js?v=1.10.6';
 import { bindBugReport } from './js/bug-report.js';
 import { formatDistance, formatDuration, previewInfoText } from './js/preview-meta.js';
 import {
@@ -8,7 +8,7 @@ import {
   renderTrackPreview,
   roadPreviewPoints,
   zoomPreviewView
-} from './js/preview.js?v=1.10.5-preview1';
+} from './js/preview.js?v=1.10.6-preview1';
 import {
   drawMapFrame,
   fitMapView,
@@ -18,7 +18,7 @@ import {
   panMapView,
   resetMapView,
   zoomMapView
-} from './js/map-preview.js?v=1.10.5-map1';
+} from './js/map-preview.js?v=1.10.6-map1';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -205,6 +205,9 @@ function updateMapZoomUi(canvas, view) {
   const changed = mapViewChanged(view);
   if (out) out.disabled = !zoomed;
   if (reset) reset.disabled = !changed;
+  controls.querySelectorAll('[data-zoom-action^="pan-"]').forEach((button) => {
+    button.disabled = !zoomed;
+  });
   canvas.classList.toggle('is-zoomed', zoomed);
 }
 
@@ -355,7 +358,7 @@ function showSinglePreview(id, points) {
 
 async function previewPointsFromFile(file, reference = false) {
   if (!file) return [];
-  const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.5');
+  const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.6');
   const parsed = parseTrack(await readBytes(file), file.name, { reference });
   return Array.isArray(parsed.points) ? parsed.points : [];
 }
@@ -368,7 +371,7 @@ function previewNamespaces(text) {
 
 async function previewPointsFromText(text, name) {
   if (!text) return [];
-  const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.5');
+  const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.6');
   const parsed = parseTrack(new TextEncoder().encode(previewNamespaces(text)), name);
   return Array.isArray(parsed.points) ? parsed.points : [];
 }
@@ -393,7 +396,10 @@ async function setFilePreview(canvas, file, reference = false) {
       clearPreview(canvas);
       return;
     }
-    setPreview(canvas, [{ points, colorVar: '--preview-after', markers: true }], { points });
+    const layer = reference
+      ? { points, colorVar: '--preview-roads', dashed: true, markers: true }
+      : { points, colorVar: '--preview-after', markers: true };
+    setPreview(canvas, [layer], { points });
   } catch (error) {
     if (previewTokens.get(canvas) === token) clearPreview(canvas);
   }
@@ -438,6 +444,15 @@ function bindMapZoom(canvas) {
     if (!current) return;
     mapViews.set(canvas, { view: resetMapView(current.entry.view), touched: false });
     drawPreview(canvas);
+  };
+  const panBy = (dx, dy) => {
+    const current = currentEntry();
+    if (!current) return;
+    apply(panMapView(current.entry.view, dx, dy));
+  };
+  const panStep = () => {
+    const { width, height } = measure();
+    return Math.max(40, Math.min(width, height) * 0.3);
   };
 
   canvas.addEventListener('wheel', (event) => {
@@ -484,6 +499,18 @@ function bindMapZoom(canvas) {
     } else if (event.key === '0') {
       event.preventDefault();
       reset();
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      panBy(panStep(), 0);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      panBy(-panStep(), 0);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      panBy(0, panStep());
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      panBy(0, -panStep());
     }
   });
 
@@ -495,9 +522,14 @@ function bindMapZoom(canvas) {
         ? event.target.closest('[data-zoom-action]')
         : null;
       if (!target || target.disabled) return;
-      if (target.dataset.zoomAction === 'in') zoomCenter(2);
-      else if (target.dataset.zoomAction === 'out') zoomCenter(0.5);
-      else if (target.dataset.zoomAction === 'reset') reset();
+      const action = target.dataset.zoomAction;
+      if (action === 'in') zoomCenter(2);
+      else if (action === 'out') zoomCenter(0.5);
+      else if (action === 'reset') reset();
+      else if (action === 'pan-left') panBy(panStep(), 0);
+      else if (action === 'pan-right') panBy(-panStep(), 0);
+      else if (action === 'pan-up') panBy(0, panStep());
+      else if (action === 'pan-down') panBy(0, -panStep());
     });
   }
 }
@@ -1087,8 +1119,8 @@ function bindFix() {
       hideProgress();
     }
     try {
-      const { process, processRoadSnap } = await import('./js/core/fixengine.js?v=1.10.5');
-      const { FIX_WARNINGS } = await import('./js/core/trackfixer.js?v=1.10.5');
+      const { process, processRoadSnap } = await import('./js/core/fixengine.js?v=1.10.6');
+      const { FIX_WARNINGS } = await import('./js/core/trackfixer.js?v=1.10.6');
       const originalBytes = await readBytes(original);
       const settings = {
         maxDeviationMeters: Math.max(1, Number($('#deviation').value) || 30),
@@ -1284,7 +1316,7 @@ async function refreshPhotoMetrics() {
   const file = state.files.photoTrack;
   if (!file) return;
   try {
-    const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.5');
+    const { parseTrack } = await import('./js/core/fixengine.js?v=1.10.6');
     const { calculateStats, supports } = await import('./js/core/activity.js');
     const bytes = await readBytes(file);
     const parsed = parseTrack(bytes, file.name);

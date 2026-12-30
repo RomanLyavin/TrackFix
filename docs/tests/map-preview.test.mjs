@@ -36,19 +36,36 @@ const html = readText('docs/index.html');
 const appJs = readText('docs/app.js');
 const css = readText('docs/styles.css');
 
-// --- Page wiring: both result previews are OSM maps -------------------------
-const fixCanvas = (html.match(/<canvas[^>]*data-preview="fix-preview-after"[^>]*>/) || [''])[0];
-assert.ok(fixCanvas.includes('data-preview-map'), 'fix result canvas must be a map');
-assert.ok(fixCanvas.includes('data-preview-zoom'), 'fix map keeps zoom controls');
-const mergeCanvas = (html.match(/<canvas[^>]*data-preview="merge-preview"[^>]*>/) || [''])[0];
-assert.ok(mergeCanvas.includes('data-preview-map'), 'merge result canvas must be a map');
-assert.ok(mergeCanvas.includes('data-preview-zoom'), 'merge map has zoom controls');
-assert.ok(html.includes('id="merge-preview-zoom-hint"'), 'merge map zoom hint');
-assert.equal((html.match(/class="map-attribution"/g) || []).length, 2, 'OSM attribution on both maps');
+// --- Page wiring: original, reference and result previews are OSM maps -----
+const mapHints = {
+  original: 'original-preview-zoom-hint',
+  reference: 'reference-preview-zoom-hint',
+  'fix-preview-before': 'fix-preview-before-zoom-hint',
+  'fix-preview-after': 'fix-preview-zoom-hint',
+  'merge-preview': 'merge-preview-zoom-hint'
+};
+for (const [name, hintId] of Object.entries(mapHints)) {
+  const canvas = (html.match(new RegExp(`<canvas[^>]*data-preview="${name}"[^>]*>`)) || [''])[0];
+  assert.ok(canvas.includes('data-preview-map'), `${name} canvas must be a map`);
+  assert.ok(canvas.includes('data-preview-zoom'), `${name} map keeps zoom controls`);
+  assert.ok(html.includes(`id="${hintId}"`), `${name} map has zoom/pan hint`);
+}
+assert.equal((html.match(/class="map-attribution"/g) || []).length, 5, 'OSM attribution on all maps');
 assert.ok(html.includes(MAP_ATTRIBUTION_URL), 'OSM copyright link');
 assert.ok(html.includes('tile.openstreetmap.org'), 'tile host is disclosed in privacy text');
-assert.ok((html.match(/data-preview-controls/g) || []).length >= 2, 'two map toolbars');
-assert.ok(html.includes('app.js?v=1.10.5-map1'), 'cache-busted app script');
+assert.equal((html.match(/data-preview-controls/g) || []).length, 5, 'five map toolbars');
+for (const action of ['out', 'in', 'reset', 'pan-left', 'pan-up', 'pan-down', 'pan-right']) {
+  assert.ok(html.includes(`data-zoom-action="${action}"`), `map toolbar has ${action}`);
+}
+// The original/reference map previews sit outside the file-picker labels so
+// their buttons and drag gestures do not open the file dialog.
+const originalLabel = html.slice(html.indexOf('id="drop-original"'), html.indexOf('data-preview-box="original"'));
+assert.ok(originalLabel.includes('</label>'), 'original drop zone label closes before its map preview');
+const referenceLabel = html.slice(html.indexOf('id="drop-reference"'), html.indexOf('data-preview-box="reference"'));
+assert.ok(referenceLabel.includes('</label>'), 'reference drop zone label closes before its map preview');
+assert.ok(appJs.includes("pan-left"), 'map pan buttons are wired');
+assert.ok(appJs.includes('preview-pan'), 'map pan controls are styled/wired');
+assert.ok(html.includes('app.js?v=1.10.6-map1'), 'cache-busted app script');
 assert.ok(appJs.includes('map-preview.js'), 'app imports map helpers');
 assert.ok(appJs.includes('bindMapZoom'), 'app binds map interaction');
 assert.ok(appJs.includes('drawMapFrame'), 'app draws maps');

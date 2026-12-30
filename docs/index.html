@@ -60,7 +60,7 @@
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "Any (современный браузер)",
         "browserRequirements": "Requires JavaScript",
-        "softwareVersion": "1.10.5",
+        "softwareVersion": "1.10.6",
         "isAccessibleForFree": true,
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
         "featureList": [
@@ -81,7 +81,7 @@
         "description": "Бесплатное Android-приложение для исправления GPS-треков GPX и FIT, объединения треков, привязки к дорожкам OpenStreetMap и карточек тренировок.",
         "applicationCategory": "SportsApplication",
         "operatingSystem": "Android 8.0+",
-        "softwareVersion": "1.10.5",
+        "softwareVersion": "1.10.6",
         "isAccessibleForFree": true,
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
         "downloadUrl": "https://github.com/RomanLyavin/TrackFix/releases/latest",
@@ -169,7 +169,7 @@
       }
     })();
   </script>
-  <link rel="stylesheet" href="styles.css?v=1.10.5-seo1">
+  <link rel="stylesheet" href="styles.css?v=1.10.6-seo1">
   <!-- Yandex.Metrika counter -->
   <script type="text/javascript">
     (function(m,e,t,r,i,k,a){
@@ -249,28 +249,70 @@
         </div>
 
         <div class="grid-two">
-          <label class="file-drop" id="drop-original">
-            <input type="file" id="original-file" accept=".gpx,.fit,application/gpx+xml,application/octet-stream">
-            <span class="file-icon">01</span>
-            <strong>Исходный трек</strong>
-            <span class="file-name" id="original-name">Файл не выбран</span>
-        <div class="track-preview" data-preview-box="original" hidden>
-          <canvas data-preview="original" aria-hidden="true"></canvas>
-          <span class="preview-meta" hidden></span>
-        </div>
-            <small>GPX или FIT с координатами и датчиками</small>
-          </label>
-          <label class="file-drop" id="drop-reference">
-            <input type="file" id="reference-file" accept=".gpx,.fit,application/gpx+xml,application/octet-stream">
-            <span class="file-icon">02</span>
-            <strong>Эталонный маршрут</strong>
-            <span class="file-name" id="reference-name">Файл не выбран</span>
-        <div class="track-preview" data-preview-box="reference" hidden>
-          <canvas data-preview="reference" aria-hidden="true"></canvas>
-          <span class="preview-meta" hidden></span>
-        </div>
-            <small>Корректный GPX или FIT той же трассы</small>
-          </label>
+          <div class="file-column">
+            <label class="file-drop" id="drop-original">
+              <input type="file" id="original-file" accept=".gpx,.fit,application/gpx+xml,application/octet-stream">
+              <span class="file-icon">01</span>
+              <strong>Исходный трек</strong>
+              <span class="file-name" id="original-name">Файл не выбран</span>
+              <small>GPX или FIT с координатами и датчиками</small>
+            </label>
+            <div class="track-preview track-preview-map" data-preview-box="original" hidden>
+              <span class="preview-caption">Исходный трек на карте OpenStreetMap</span>
+              <div class="map-frame">
+                <canvas data-preview="original" data-preview-map data-preview-zoom tabindex="0" role="img"
+                  aria-label="Карта исходного трека на OpenStreetMap: колесо мыши или кнопки для масштаба, перетаскивание для перемещения"
+                  aria-describedby="original-preview-zoom-hint"></canvas>
+                <span class="map-attribution" data-map-attribution><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></span>
+              </div>
+              <div class="preview-toolbar" data-preview-controls>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="out" aria-label="Уменьшить масштаб">−</button>
+                <span class="preview-zoom-value" data-zoom-value aria-live="polite">100%</span>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="in" aria-label="Увеличить масштаб">+</button>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="reset">Сброс</button>
+                <span class="preview-pan" role="group" aria-label="Перемещение карты">
+                  <button type="button" class="preview-zoom-btn" data-zoom-action="pan-left" aria-label="Переместить карту влево">←</button>
+                  <button type="button" class="preview-zoom-btn" data-zoom-action="pan-up" aria-label="Переместить карту вверх">↑</button>
+                  <button type="button" class="preview-zoom-btn" data-zoom-action="pan-down" aria-label="Переместить карту вниз">↓</button>
+                  <button type="button" class="preview-zoom-btn" data-zoom-action="pan-right" aria-label="Переместить карту вправо">→</button>
+                </span>
+                <span class="preview-zoom-hint" id="original-preview-zoom-hint">Колесо — масштаб, перетаскивание или стрелки — сдвиг</span>
+              </div>
+              <span class="preview-meta" hidden></span>
+            </div>
+          </div>
+          <div class="file-column">
+            <label class="file-drop" id="drop-reference">
+              <input type="file" id="reference-file" accept=".gpx,.fit,application/gpx+xml,application/octet-stream">
+              <span class="file-icon">02</span>
+              <strong>Эталонный маршрут</strong>
+              <span class="file-name" id="reference-name">Файл не выбран</span>
+              <small>Корректный GPX или FIT той же трассы</small>
+            </label>
+            <div class="track-preview track-preview-map" data-preview-box="reference" hidden>
+              <span class="preview-caption">Эталон на карте OpenStreetMap</span>
+              <div class="map-frame">
+                <canvas data-preview="reference" data-preview-map data-preview-zoom tabindex="0" role="img"
+                  aria-label="Карта эталонного маршрута на OpenStreetMap: колесо мыши или кнопки для масштаба, перетаскивание для перемещения"
+                  aria-describedby="reference-preview-zoom-hint"></canvas>
+                <span class="map-attribution" data-map-attribution><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></span>
+              </div>
+              <div class="preview-toolbar" data-preview-controls>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="out" aria-label="Уменьшить масштаб">−</button>
+                <span class="preview-zoom-value" data-zoom-value aria-live="polite">100%</span>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="in" aria-label="Увеличить масштаб">+</button>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="reset">Сброс</button>
+                <span class="preview-pan" role="group" aria-label="Перемещение карты">
+                  <button type="button" class="preview-zoom-btn" data-zoom-action="pan-left" aria-label="Переместить карту влево">←</button>
+                  <button type="button" class="preview-zoom-btn" data-zoom-action="pan-up" aria-label="Переместить карту вверх">↑</button>
+                  <button type="button" class="preview-zoom-btn" data-zoom-action="pan-down" aria-label="Переместить карту вниз">↓</button>
+                  <button type="button" class="preview-zoom-btn" data-zoom-action="pan-right" aria-label="Переместить карту вправо">→</button>
+                </span>
+                <span class="preview-zoom-hint" id="reference-preview-zoom-hint">Колесо — масштаб, перетаскивание или стрелки — сдвиг</span>
+              </div>
+              <span class="preview-meta" hidden></span>
+            </div>
+          </div>
         </div>
 
         <div class="settings-row">
@@ -335,9 +377,28 @@
         </div>
         <div class="result" id="fix-result" hidden></div>
         <div class="preview-pair" id="fix-preview" hidden>
-          <div class="preview-panel">
+          <div class="preview-panel preview-panel-map">
             <span class="preview-caption">Исходный трек</span>
-            <canvas data-preview="fix-preview-before" aria-hidden="true"></canvas>
+            <div class="map-frame">
+              <canvas data-preview="fix-preview-before" data-preview-map data-preview-zoom tabindex="0" role="img"
+                aria-label="Карта исходного трека на OpenStreetMap: колесо мыши или кнопки для масштаба, перетаскивание для перемещения"
+                aria-describedby="fix-preview-before-zoom-hint"></canvas>
+              <span class="map-attribution" data-map-attribution><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></span>
+            </div>
+            <div class="preview-toolbar" data-preview-controls>
+              <button type="button" class="preview-zoom-btn" data-zoom-action="out" aria-label="Уменьшить масштаб">−</button>
+              <span class="preview-zoom-value" data-zoom-value aria-live="polite">100%</span>
+              <button type="button" class="preview-zoom-btn" data-zoom-action="in" aria-label="Увеличить масштаб">+</button>
+              <button type="button" class="preview-zoom-btn" data-zoom-action="reset">Сброс</button>
+              <span class="preview-pan" role="group" aria-label="Перемещение карты">
+                <button type="button" class="preview-zoom-btn" data-zoom-action="pan-left" aria-label="Переместить карту влево">←</button>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="pan-up" aria-label="Переместить карту вверх">↑</button>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="pan-down" aria-label="Переместить карту вниз">↓</button>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="pan-right" aria-label="Переместить карту вправо">→</button>
+              </span>
+              <span class="preview-zoom-hint" id="fix-preview-before-zoom-hint">Колесо — масштаб, перетаскивание или стрелки — сдвиг</span>
+            </div>
+            <span class="preview-legend">Пунктир — исходный трек</span>
             <span class="preview-meta" hidden></span>
           </div>
           <div class="preview-panel preview-panel-map">
@@ -353,7 +414,13 @@
               <span class="preview-zoom-value" data-zoom-value aria-live="polite">100%</span>
               <button type="button" class="preview-zoom-btn" data-zoom-action="in" aria-label="Увеличить масштаб">+</button>
               <button type="button" class="preview-zoom-btn" data-zoom-action="reset">Сброс</button>
-              <span class="preview-zoom-hint" id="fix-preview-zoom-hint">Колесо — масштаб карты, перетаскивание — сдвиг</span>
+              <span class="preview-pan" role="group" aria-label="Перемещение карты">
+                <button type="button" class="preview-zoom-btn" data-zoom-action="pan-left" aria-label="Переместить карту влево">←</button>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="pan-up" aria-label="Переместить карту вверх">↑</button>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="pan-down" aria-label="Переместить карту вниз">↓</button>
+                <button type="button" class="preview-zoom-btn" data-zoom-action="pan-right" aria-label="Переместить карту вправо">→</button>
+              </span>
+              <span class="preview-zoom-hint" id="fix-preview-zoom-hint">Колесо — масштаб, перетаскивание или стрелки — сдвиг</span>
             </div>
             <span class="preview-legend" data-preview-legend hidden>Пунктир — используемые дороги и тропинки OpenStreetMap</span>
             <span class="preview-meta" hidden></span>
@@ -398,7 +465,13 @@
             <span class="preview-zoom-value" data-zoom-value aria-live="polite">100%</span>
             <button type="button" class="preview-zoom-btn" data-zoom-action="in" aria-label="Увеличить масштаб">+</button>
             <button type="button" class="preview-zoom-btn" data-zoom-action="reset">Сброс</button>
-            <span class="preview-zoom-hint" id="merge-preview-zoom-hint">Колесо — масштаб карты, перетаскивание — сдвиг</span>
+            <span class="preview-pan" role="group" aria-label="Перемещение карты">
+              <button type="button" class="preview-zoom-btn" data-zoom-action="pan-left" aria-label="Переместить карту влево">←</button>
+              <button type="button" class="preview-zoom-btn" data-zoom-action="pan-up" aria-label="Переместить карту вверх">↑</button>
+              <button type="button" class="preview-zoom-btn" data-zoom-action="pan-down" aria-label="Переместить карту вниз">↓</button>
+              <button type="button" class="preview-zoom-btn" data-zoom-action="pan-right" aria-label="Переместить карту вправо">→</button>
+            </span>
+            <span class="preview-zoom-hint" id="merge-preview-zoom-hint">Колесо — масштаб, перетаскивание или стрелки — сдвиг</span>
           </div>
           <span class="preview-meta" hidden></span>
         </div>
@@ -637,7 +710,7 @@
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <script type="module" src="app.js?v=1.10.5-map1"></script>
+  <script type="module" src="app.js?v=1.10.6-map1"></script>
   <script src="js/trackfix-analytics.js" defer></script>
 </body>
 </html>

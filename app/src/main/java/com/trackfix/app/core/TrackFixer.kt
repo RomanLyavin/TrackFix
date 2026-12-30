@@ -479,6 +479,39 @@ class TrackFixer(
     private fun maxAllowedSpeedMetersPerSecond(cycling: Boolean): Double =
         if (cycling) 100.0 / 3.6 else 45.0 / 3.6
 
+    /**
+     * Maximum real speed reported by the track's speed sensor, or null when
+     * the recording has no (or only sparse) speed sensor data.
+     *
+     * Isolated glitch readings (for example a stale high value right after a
+     * timer pause) are ignored: a sample must stay within 2.5x of the local
+     * speed median (±10 s) to count.  The result is the "repaired intervals
+     * must not be much faster than this" reference for the speed-repair pass.
+     */
+    private fun robustSensorMaxSpeed(points: List<TrackPoint>): Double? {
+        val samples = ArrayList<Pair<Long, Double>>()
+        var timed = 0
+        for (point in points) {
+            val t = timeMs(point) ?: continue
+            timed++
+            val speed = point.speedMetersPerSecond ?: continue
+            if (!speed.isFinite() || speed < 0.0) continue
+            samples.add(t to speed)
+        }
+        if (samples.size < 10 || samples.size < timed * 0.5) return null
+        var best: Double? = null
+        for (sample in samples) {
+            if (sample.second <= 0.0) continue
+            val near = samples.filter { abs(it.first - sample.first) <= 10_000L }
+                .map { it.second }
+                .sorted()
+            val median = near[near.size / 2]
+            if (sample.second > 2.5 * max(median, 0.5) + 1.0) continue
+            if (best == null || sample.second > best) best = sample.second
+        }
+        return best
+    }
+
     // -----------------------------------------------------------------------
     // Gap points
     // -----------------------------------------------------------------------
@@ -788,6 +821,15 @@ class TrackFixer(
         val distanceBefore = distanceOfPoints(input)
         val maxJumpBefore = maxConsecutiveDistance(input)
         val maxSpeed = maxAllowedSpeedMetersPerSecond(cycling)
+        // A repaired interval must not be much faster than the fastest real
+        // speed reported by the track's speed sensor (10% margin for sensor
+        // error).  Without sensor data the activity limit stays in force.
+        val sensorMaxSpeed = robustSensorMaxSpeed(input)
+        val smoothLimit = if (sensorMaxSpeed != null) {
+            min(maxSpeed, max(sensorMaxSpeed * 1.1, 4.0))
+        } else {
+            maxSpeed
+        }
         val d = derivedDistancePrefix(input, maxSpeed)
         val totalD = d[n - 1] - d[0]
         val baseScale = if (totalD > 1.0) total / totalD else 1.0
@@ -858,10 +900,120 @@ class TrackFixer(
                 } else 0.0
                 val movesForward = proj != null &&
                     (if (dir > 0) proj.u >= lastU - 1.0 else proj.u <= lastU + 1.0)
-                if (proj != null && proj.distance <= snapRadius && movesForward &&
-                    speedNeeded >= -0.05 &&
-                    !(dtLast != null && dtLast > 0.1 && speedNeeded > progressLimit * 1.05)
-                ) {
+                val tooFast = dtLast != null && dtLast > 0.1 && speedNeeded > progressLimit * 1.05
+                val localAccepted = proj != null && proj.distance <= snapRadius && movesForward &&
+                    speedNeeded >= -0.05 && !tooFast
+                // Reference routes often pass the same road twice (out-and-back
+                // spurs, repeated laps, loops).  If the current branch stops
+                // matching the source while another, later part of the reference
+                // lies exactly under the source track, switch to that later
+                // branch instead of stretching progress along the wrong branch at
+                // an impossible speed.  The overlapping part is re-projected onto
+                // the new branch so no straight interpolation jumps across the
+                // skipped loop.
+                val suspectBranch = localAccepted && proj != null &&
+                    proj.distance > max(threshold * 1.5, 15.0)
+                if (suspectBranch && !afterGap) {
+                    val improveLimit = max(threshold * 2.0, 20.0)
+                    val forwardCandidates = reference.nearestCandidates(
+                        input[i].lat!!, input[i].lon!!, snapRadius, 16
+                    ).filter { if (dir > 0) it.s >= lastU - 1.0 else it.s <= lastU + 1.0 }
+                    // The sensor distance gives the expected progress at this
+                    // moment; a candidate far ahead of it is just another lap
+                    // copy of the same closed route (identical stadium laps),
+                    // not the continuation after a skipped loop.
+                    val expectedHere = seedS + dir * max(0.0, d[i] - d[seedIndex]) * baseScale
+                    val progressTolerance = max(threshold * 5.0, 0.05 * abs(expectedHere - seedS))
+                    var best: Projection? = null
+                    for (c in forwardCandidates) {
+                        if (c.distance > proj.distance * 0.6) continue
+                        if (abs(dir * (c.s - expectedHere)) > progressTolerance) continue
+                        if (best == null || c.distance < best.distance) best = c
+                    }
+                    var switched = false
+                    if (best != null && best.distance <= improveLimit &&
+                        best.distance < proj.distance * 0.6
+                    ) {
+                        // Confirm the new branch with the next few valid source
+                        // points so a single stray GPS fix cannot make the track
+                        // jump ahead.
+                        var confirmU = best.s
+                        var confirmD = d[i]
+                        var confirmed = 0
+                        var j = i + 1
+                        while (j < n && confirmed < 3) {
+                            if (valid[j] && !frozen[j]) {
+                                val pred = confirmU + dir * max(0.0, d[j] - confirmD) * baseScale
+                                val pr = projectNear(
+                                    route, pred, input[j].lat!!, input[j].lon!!,
+                                    max(50.0, threshold * 4.0)
+                                )
+                                if (pr == null || pr.distance > improveLimit ||
+                                    dir * (pr.u - confirmU) < -1.0
+                                ) break
+                                confirmed++
+                                confirmU = pr.u
+                                confirmD = d[j]
+                            }
+                            j++
+                        }
+                        if (confirmed >= 2) {
+                            var remapStart = i
+                            var nextU = best.s
+                            val overlapRadius = max(threshold * 3.0, 30.0)
+                            val backTol = max(60.0, threshold * 5.0)
+                            val maxRemapSeconds = 300.0
+                            var kk = i - 1
+                            while (kk >= seedIndex) {
+                                val tk = timeMs(input[kk])
+                                val tkNext = timeMs(input[kk + 1])
+                                if (valid[kk] && !frozen[kk]) {
+                                    if (tk == null || tkNext == null) break
+                                    val dtStep = (tkNext - tk) / 1000.0
+                                    if (dtStep <= 0.0 || dtStep > 15.0) break
+                                    if ((timeMs(input[i])!! - tk) / 1000.0 > maxRemapSeconds) break
+                                    val predU = nextU - dir * max(0.0, d[i] - d[kk]) * baseScale
+                                    val pr = projectNear(
+                                        route, predU, input[kk].lat!!, input[kk].lon!!, backTol
+                                    )
+                                    if (pr == null || pr.distance > overlapRadius) break
+                                    val backMoved = dir * (nextU - pr.u)
+                                    if (backMoved < -1.0) break
+                                    if (dtStep > 0.1 && backMoved / dtStep > progressLimit * 1.05) break
+                                    nextU = pr.u
+                                    u[kk] = pr.u
+                                    if (!waypoint[kk]) {
+                                        waypoint[kk] = true
+                                        waypoints++
+                                    }
+                                    waypointDist[kk] = pr.distance
+                                    remapStart = kk
+                                }
+                                kk--
+                            }
+                            u[i] = best.s
+                            waypoint[i] = true
+                            waypointDist[i] = best.distance
+                            waypoints++
+                            val spanDt = (timeMs(input[i])!! - timeMs(input[remapStart])!!) / 1000.0
+                            val spanDist = dir * (best.s - nextU)
+                            if (spanDt > 0.0 && spanDist >= 0.0) {
+                                lastMoveTime += spanDt
+                                lastMoveDist += spanDist
+                            }
+                            lastIdx = i
+                            lastU = best.s
+                            scaleIdx = i
+                            scaleU = best.s
+                            kSamples.clear()
+                            kSamples.add(baseScale); kSamples.add(baseScale); kSamples.add(baseScale)
+                            k = baseScale
+                            switched = true
+                        }
+                    }
+                    if (switched) continue
+                }
+                if (localAccepted) {
                     val baseD = d[i] - d[scaleIdx]
                     val dtScale = secondsBetween(
                         times[scaleIdx].takeIf { it != Long.MIN_VALUE },
@@ -1177,7 +1329,7 @@ class TrackFixer(
                 } else {
                     Geo.distanceMeters(prev.lat, prev.lon, cur.lat, cur.lon)
                 }
-                if (meters / dt <= maxSpeed) continue
+                if (meters / dt <= smoothLimit) continue
                 var lw = max(0, k - 2)
                 var rw = min(seq.size - 1, k + 1)
                 if (rw - lw < 2) {
@@ -1188,7 +1340,7 @@ class TrackFixer(
                     return abs(seq[rw].u - seq[lw].u) / max(0.001, wdt)
                 }
                 var guard = 0
-                while (windowSpeed() > maxSpeed * 0.92 && guard++ < seq.size) {
+                while (windowSpeed() > smoothLimit * 0.92 && guard++ < seq.size) {
                     val leftOk = lw > 0
                     val rightOk = rw < seq.size - 1
                     if (!leftOk && !rightOk) break
