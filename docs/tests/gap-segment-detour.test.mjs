@@ -20,7 +20,10 @@ function gpx(segments) {
   const fmt = (ms) => new Date(ms).toISOString();
   const body = segments
     .map((points) => `<trkseg>${points
-      .map((p) => `<trkpt lat="${p.lat}" lon="${p.lon}">${p.t == null ? '' : `<time>${fmt(p.t)}</time>`}</trkpt>`)
+      .map((p) => {
+        const cadence = p.cadence == null ? '' : `<extensions><cad>${p.cadence}</cad></extensions>`;
+        return `<trkpt lat="${p.lat}" lon="${p.lon}">${p.t == null ? '' : `<time>${fmt(p.t)}</time>`}${cadence}</trkpt>`;
+      })
       .join('')}</trkseg>`)
     .join('');
   return `<?xml version="1.0" encoding="UTF-8"?><gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1"><trk>${body}</trk></gpx>`;
@@ -122,4 +125,37 @@ function pathLength(points) {
     new TextEncoder().encode(reference), 'reference.gpx', settings
   );
   assert.equal(result.stats.insertedPoints, 0);
+}
+
+// The same long segment detour with pause detection on: the last point of
+// the first segment has zero cadence and is dropped as a pause. The gap left
+// by that removal is still a long cross-segment detour and must be filled
+// along the reference, not drawn as a straight chord ("hypotenuse").
+{
+  const track = sourceTrack();
+  for (const segment of track.segments) {
+    for (const point of segment) point.cadence = 80;
+  }
+  track.segments[0][track.segments[0].length - 1].cadence = 0;
+  const source = gpx(track.segments);
+  const reference = detourReference();
+  const result = processTrack(
+    new TextEncoder().encode(source), 'source.gpx',
+    new TextEncoder().encode(reference), 'reference.gpx',
+    { ...settings, detectPauses: true }
+  );
+  const output = parseTrack(new TextEncoder().encode(result.outputText), 'output.gpx');
+  assert.equal(result.stats.pausePointsExcluded, 1);
+  assert.ok(result.stats.insertedPoints > 100, `inserted ${result.stats.insertedPoints}`);
+  const length = pathLength(output.points);
+  assert.ok(length > 550 && length < 750, `paused output length ${length.toFixed(1)} m`);
+  let maxStep = 0;
+  for (let i = 1; i < output.points.length; i++) {
+    maxStep = Math.max(maxStep, Geo.distanceMeters(
+      output.points[i - 1].lat, output.points[i - 1].lon,
+      output.points[i].lat, output.points[i].lon
+    ));
+  }
+  assert.ok(maxStep < 30, `paused max step ${maxStep.toFixed(1)} m`);
+  console.log(`GAP_SEGMENT_DETOUR_PAUSED inserted=${result.stats.insertedPoints} length=${length.toFixed(0)}m`);
 }

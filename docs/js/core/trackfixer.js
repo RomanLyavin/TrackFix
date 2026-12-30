@@ -474,7 +474,6 @@ function derivedDistancePrefix(points, limit) {
 function buildGapPoints(points, progress, sampleAt, fillElevation, skipGapAfter = null) {
   const inserted = [];
   for (let i = 1; i < points.length; i++) {
-    if (skipGapAfter && skipGapAfter.has(i - 1)) continue;
     const dt = secondsBetween(points[i - 1].timeMs, points[i].timeMs);
     if (dt === null || dt < 15.0) continue;
     const du = progress[i] - progress[i - 1];
@@ -485,6 +484,7 @@ function buildGapPoints(points, progress, sampleAt, fillElevation, skipGapAfter 
     // and the reference really detours between its ends (a straight chord
     // would cut the loop — the visible "hypotenuse").
     const segmentChanged = points[i].segmentIndex !== points[i - 1].segmentIndex;
+    let detourFill = false;
     if (segmentChanged) {
       if (dt < 60.0) continue;
       const startVertex = sampleAt(progress[i - 1]);
@@ -497,7 +497,13 @@ function buildGapPoints(points, progress, sampleAt, fillElevation, skipGapAfter 
         startVertex.lat, startVertex.lon, endVertex.lat, endVertex.lon
       );
       if (!(pathLength - chord >= 20.0 && chord < pathLength * 0.9)) continue;
+      detourFill = true;
     }
+    // A gap left by removed pause points is normally kept empty so pause time
+    // is not re-inserted into the output.  A long cross-segment timer stop
+    // across a reference detour is still filled: otherwise enabling "detect
+    // pauses" turns the route into a straight chord across the loop.
+    if (!detourFill && skipGapAfter && skipGapAfter.has(i - 1)) continue;
     const count = Math.min(2000, Math.max(1, Math.floor(dt)));
     const totalMs = points[i].timeMs - points[i - 1].timeMs;
     if (!(totalMs > 0)) continue;

@@ -493,7 +493,6 @@ class TrackFixer(
         for (i in 1 until points.size) {
             val prev = points[i - 1]
             val current = points[i]
-            if (skipGapAfter != null && i - 1 < skipGapAfter.size && skipGapAfter[i - 1]) continue
             val t0 = timeMs(prev) ?: continue
             val t1 = timeMs(current) ?: continue
             val dt = (t1 - t0) / 1000.0
@@ -505,6 +504,7 @@ class TrackFixer(
             // along the road are already fine; fill a cross-segment gap when
             // it is long and the reference really detours between its ends
             // (a straight chord would cut the loop — the "hypotenuse").
+            var detourFill = false
             if (prev.segmentIndex != current.segmentIndex) {
                 if (dt < 60.0) continue
                 val startVertex = sampleAt(progress[i - 1]) ?: continue
@@ -518,7 +518,14 @@ class TrackFixer(
                     endVertex.lat, endVertex.lon
                 )
                 if (!(pathLength - chord >= 20.0 && chord < pathLength * 0.9)) continue
+                detourFill = true
             }
+            // A gap left by removed pause points is normally kept empty so
+            // pause time is not re-inserted into the output.  A long
+            // cross-segment timer stop across a reference detour is still
+            // filled: otherwise enabling "detect pauses" turns the route into
+            // a straight chord across the loop.
+            if (!detourFill && skipGapAfter != null && i - 1 < skipGapAfter.size && skipGapAfter[i - 1]) continue
             val count = min(2000, max(1, kotlin.math.floor(dt).toInt()))
             for (step in 1..count) {
                 val frac = step.toDouble() / (count + 1)
