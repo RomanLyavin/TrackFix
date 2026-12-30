@@ -215,8 +215,8 @@
     <string name="summary_elevation">Заполнено высот: %1$d</string>
     <string name="summary_pauses">Исключено точек паузы: %1$d (%2$s)</string>
     <string name="summary_quality">Качество трека: %1$s → %2$s</string>
-    <string name="summary_maxdev">Максимальное отклонение до: %1$s</string>
-    <string name="summary_maxdev_capped">Максимальное отклонение до: больше %1$s</string>
+    <string name="summary_maxdev">Максимальное отклонение от эталона: %1$s</string>
+    <string name="summary_maxdev_capped">Максимальное отклонение от эталона: больше %1$s</string>
     <string name="summary_clean">Проблемных координат не найдено. Трек оставлен без изменений.</string>
     <string name="summary_unresolved">Не удалось исправить точек: %1$d</string>
     <string name="summary_warnings">Предупреждения:\n%1$s</string>

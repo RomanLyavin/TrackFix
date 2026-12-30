@@ -1059,11 +1059,11 @@ class MainActivity : AppCompatActivity() {
                 qualitySpeedValue(result.qualityAfter.maxSpeedRatio)
             )
         )
-        if (stats.maxDeviationBefore > 0.0) {
-            if (stats.maxDeviationCapped) {
+        if (stats.maxDeviationAfter > 0.0 || stats.maxDeviationAfterCapped) {
+            if (stats.maxDeviationAfterCapped) {
                 lines.add(getString(R.string.summary_maxdev_capped, Geo.formatDistance(300.0)))
             } else {
-                lines.add(getString(R.string.summary_maxdev, Geo.formatDistance(stats.maxDeviationBefore)))
+                lines.add(getString(R.string.summary_maxdev, Geo.formatDistance(stats.maxDeviationAfter)))
             }
         }
         if (stats.fixedCoordinates == 0 && stats.unresolvedPoints == 0 &&

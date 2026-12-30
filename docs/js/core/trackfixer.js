@@ -88,6 +88,8 @@ function emptyStats() {
     unresolvedPoints: 0,
     maxDeviationBefore: 0.0,
     maxDeviationCapped: false,
+    maxDeviationAfter: 0.0,
+    maxDeviationAfterCapped: false,
     maxJumpBefore: 0.0,
     distanceBefore: 0.0,
     distanceAfter: 0.0,
@@ -105,6 +107,8 @@ function makeStats(values) {
     unresolvedPoints: values.unresolvedPoints,
     maxDeviationBefore: values.maxDeviationBefore,
     maxDeviationCapped: values.maxDeviationCapped,
+    maxDeviationAfter: values.maxDeviationAfter ?? 0.0,
+    maxDeviationAfterCapped: values.maxDeviationAfterCapped ?? false,
     maxJumpBefore: values.maxJumpBefore,
     distanceBefore: values.distanceBefore,
     distanceAfter: values.distanceAfter,
@@ -116,6 +120,24 @@ function makeStats(values) {
     reconstructedCoordinates: values.reconstructedCoordinates ?? 0,
     insertedPoints: values.insertedPoints ?? 0
   };
+}
+
+// Maximum distance between the repaired geometry (including points inserted
+// into long gaps) and the reference.  This is the value shown to the user:
+// the old input may contain wild GPS jumps hundreds of metres away, while the
+// repaired track is what actually has to match the reference.
+function deviationFromReference(reference, lat, lon, inserted, searchRadius) {
+  let maximum = 0.0;
+  let capped = false;
+  const check = (pLat, pLon) => {
+    if (!validCoordinate(pLat, pLon)) return;
+    const projection = reference.nearest(pLat, pLon, searchRadius);
+    if (!projection) { capped = true; return; }
+    if (projection.distance > maximum) maximum = projection.distance;
+  };
+  for (let i = 0; i < lat.length; i++) check(lat[i], lon[i]);
+  for (const entry of inserted || []) check(entry.lat, entry.lon);
+  return { maximum, capped };
 }
 
 function makeResult(lat, lon, ele, coordinateChanged, elevationFilled, stats, warnings, inserted = []) {
@@ -623,6 +645,7 @@ function followByReference(input, reference, settings, cycling, speedLimitStats)
     if (!projection) { maxDeviationCapped = true; continue; }
     maxDeviationBefore = Math.max(maxDeviationBefore, projection.distance);
   }
+  const afterDeviation = deviationFromReference(reference, lat, lon, inserted, searchRadius);
 
   if (!hasAnyCoordinate) warnings.add(FIX_WARNINGS.NO_GPS_RECONSTRUCTED);
   if (changedCount > Math.floor(n / 2) && n > 0) warnings.add(FIX_WARNINGS.LARGE_CHANGES);
@@ -639,6 +662,8 @@ function followByReference(input, reference, settings, cycling, speedLimitStats)
       unresolvedPoints: 0,
       maxDeviationBefore,
       maxDeviationCapped,
+      maxDeviationAfter: afterDeviation.maximum,
+      maxDeviationAfterCapped: afterDeviation.capped,
       maxJumpBefore,
       distanceBefore,
       distanceAfter: distanceWithInserted(lat, lon, inserted),
@@ -1175,6 +1200,9 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
     if (!projection) { maxDeviationCapped = true; continue; }
     maxDeviationBefore = Math.max(maxDeviationBefore, projection.distance);
   }
+  const afterDeviation = deviationFromReference(
+    reference, outLat, outLon, inserted, searchRadius
+  );
 
   const fixedMoved = changedTotal;
   if (!hasAnyCoordinate) warnings.add(FIX_WARNINGS.NO_GPS_RECONSTRUCTED);
@@ -1192,6 +1220,8 @@ function repairSinglePath(input, reference, path, settings, cycling, speedLimitS
       unresolvedPoints: unresolved,
       maxDeviationBefore,
       maxDeviationCapped,
+      maxDeviationAfter: afterDeviation.maximum,
+      maxDeviationAfterCapped: afterDeviation.capped,
       maxJumpBefore,
       distanceBefore,
       distanceAfter: distanceWithInserted(outLat, outLon, inserted),
@@ -1250,6 +1280,9 @@ function repairMultiPath(input, reference, settings, speedLimitStats) {
     settings.skipGapAfter
   );
   for (const e of inserted) delete e._u;
+  const afterDeviation = deviationFromReference(
+    reference, lat, lon, inserted, Math.max(300.0, threshold * 4.0)
+  );
   if (fixed > Math.floor(n / 2)) warnings.add(FIX_WARNINGS.LARGE_CHANGES);
   return makeResult(
     lat, lon, ele, coordinateChanged, elevationFilled,
@@ -1262,6 +1295,8 @@ function repairMultiPath(input, reference, settings, speedLimitStats) {
       unresolvedPoints: 0,
       maxDeviationBefore: 0.0,
       maxDeviationCapped: false,
+      maxDeviationAfter: afterDeviation.maximum,
+      maxDeviationAfterCapped: afterDeviation.capped,
       maxJumpBefore,
       distanceBefore,
       distanceAfter: distanceWithInserted(lat, lon, inserted),

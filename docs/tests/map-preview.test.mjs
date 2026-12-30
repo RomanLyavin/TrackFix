@@ -48,7 +48,7 @@ assert.equal((html.match(/class="map-attribution"/g) || []).length, 2, 'OSM attr
 assert.ok(html.includes(MAP_ATTRIBUTION_URL), 'OSM copyright link');
 assert.ok(html.includes('tile.openstreetmap.org'), 'tile host is disclosed in privacy text');
 assert.ok((html.match(/data-preview-controls/g) || []).length >= 2, 'two map toolbars');
-assert.ok(html.includes('app.js?v=1.10.3-map1'), 'cache-busted app script');
+assert.ok(html.includes('app.js?v=1.10.4-map1'), 'cache-busted app script');
 assert.ok(appJs.includes('map-preview.js'), 'app imports map helpers');
 assert.ok(appJs.includes('bindMapZoom'), 'app binds map interaction');
 assert.ok(appJs.includes('drawMapFrame'), 'app draws maps');

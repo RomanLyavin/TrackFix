@@ -44,7 +44,9 @@ data class FixStats(
     val reconstructedCoordinates: Int = 0,
     val insertedPoints: Int = 0,
     val pausePointsExcluded: Int = 0,
-    val pauseSecondsExcluded: Long = 0
+    val pauseSecondsExcluded: Long = 0,
+    val maxDeviationAfter: Double = 0.0,
+    val maxDeviationAfterCapped: Boolean = false
 )
 
 data class InsertedPoint(
@@ -553,7 +555,9 @@ class TrackFixer(
         distanceAfter: Double,
         speedLimit: Double,
         reconstructedCoordinates: Int = 0,
-        insertedPoints: Int = 0
+        insertedPoints: Int = 0,
+        maxDeviationAfter: Double = 0.0,
+        maxDeviationAfterCapped: Boolean = false
     ): FixStats = FixStats(
         totalPoints = totalPoints,
         fixedCoordinates = fixedCoordinates,
@@ -568,8 +572,36 @@ class TrackFixer(
         distanceAfter = distanceAfter,
         speedLimit = speedLimit,
         reconstructedCoordinates = reconstructedCoordinates,
-        insertedPoints = insertedPoints
+        insertedPoints = insertedPoints,
+        maxDeviationAfter = maxDeviationAfter,
+        maxDeviationAfterCapped = maxDeviationAfterCapped
     )
+
+    // Maximum distance between the repaired geometry (including points
+    // inserted into long gaps) and the reference.  The input may contain wild
+    // GPS jumps hundreds of metres away, while the repaired track is what has
+    // to match the reference in the summary.
+    private fun deviationFromReference(
+        lat: Array<Double?>,
+        lon: Array<Double?>,
+        inserted: List<InsertedPoint>,
+        searchRadius: Double
+    ): Pair<Double, Boolean> {
+        var maximum = 0.0
+        var capped = false
+        fun check(pLat: Double?, pLon: Double?) {
+            if (!Geo.isValidCoordinate(pLat, pLon)) return
+            val projection = reference.nearest(pLat!!, pLon!!, searchRadius)
+            if (projection == null) {
+                capped = true
+                return
+            }
+            if (projection.distance > maximum) maximum = projection.distance
+        }
+        for (i in lat.indices) check(lat[i], lon[i])
+        for (point in inserted) check(point.lat, point.lon)
+        return Pair(maximum, capped)
+    }
 
     // -----------------------------------------------------------------------
     // Mode A: follow the reference ("полностью из эталона")
@@ -690,6 +722,7 @@ class TrackFixer(
             }
             maxDeviationBefore = max(maxDeviationBefore, projection.distance)
         }
+        val afterDeviation = deviationFromReference(lat, lon, inserted, searchRadius)
 
         if (!hasAnyCoordinate) warnings.add(FixWarning.NO_GPS_RECONSTRUCTED)
         if (changedCount > n / 2) warnings.add(FixWarning.LARGE_CHANGES)
@@ -713,7 +746,9 @@ class TrackFixer(
                 distanceAfter = distanceWithInserted(lat, lon, inserted),
                 speedLimit = speedLimitStats,
                 reconstructedCoordinates = changedCount,
-                insertedPoints = inserted.size
+                insertedPoints = inserted.size,
+                maxDeviationAfter = afterDeviation.first,
+                maxDeviationAfterCapped = afterDeviation.second
             ),
             warnings = warnings,
             inserted = inserted
@@ -1240,6 +1275,9 @@ class TrackFixer(
             }
             maxDeviationBefore = max(maxDeviationBefore, projection.distance)
         }
+        val afterDeviation = deviationFromReference(
+            outLat, outLon, insertedPoints, searchRadius
+        )
 
         if (!hasAnyCoordinate) warnings.add(FixWarning.NO_GPS_RECONSTRUCTED)
         if (changedTotal > n / 2) warnings.add(FixWarning.LARGE_CHANGES)
@@ -1264,7 +1302,9 @@ class TrackFixer(
                 distanceAfter = distanceWithInserted(outLat, outLon, insertedPoints),
                 speedLimit = speedLimitStats,
                 reconstructedCoordinates = if (hasAnyCoordinate) 0 else changedTotal,
-                insertedPoints = insertedPoints.size
+                insertedPoints = insertedPoints.size,
+                maxDeviationAfter = afterDeviation.first,
+                maxDeviationAfterCapped = afterDeviation.second
             ),
             warnings = warnings,
             inserted = insertedPoints
@@ -1349,6 +1389,9 @@ class TrackFixer(
         }
         val inserted = buildGapPoints(input, u, fillElevation) { sampleReferenceOnePass(it) }
             .map { InsertedPoint(it.afterIndex, it.lat, it.lon, it.ele, it.time) }
+        val afterDeviation = deviationFromReference(
+            lat, lon, inserted, max(300.0, threshold * 4.0)
+        )
         if (fixed > n / 2) warnings.add(FixWarning.LARGE_CHANGES)
         return FixResult(
             lat = lat, lon = lon, ele = ele,
@@ -1367,7 +1410,9 @@ class TrackFixer(
                 distanceBefore = distanceBefore,
                 distanceAfter = distanceWithInserted(lat, lon, inserted),
                 speedLimit = speedLimitStats,
-                insertedPoints = inserted.size
+                insertedPoints = inserted.size,
+                maxDeviationAfter = afterDeviation.first,
+                maxDeviationAfterCapped = afterDeviation.second
             ),
             warnings = warnings,
             inserted = inserted
